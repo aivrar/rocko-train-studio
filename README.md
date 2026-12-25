@@ -1,96 +1,84 @@
-# Rocko Train Studio
+<div align="center">
+  <a href="https://agentrocko.com/">
+    <img src="docs/assets/hero.png" alt="Rocko Train Studio — Official Agent Rocko App" width="100%" />
+  </a>
 
-Tier 2 Agent Rocko app for local model and adapter training. It reuses Agent Rocko's shared
-PyTorch/CUDA environment and installs nothing.
+  <h1>Rocko Train Studio</h1>
 
-## Modalities and methods
+  <p><strong>Full-spectrum local model & adapter trainer for Agent Rocko: LLM QLoRA/DoRA/DPO/GRPO, VLM, ACE-Step 1.5 music LoRA/LoKr, Chatterbox/Coqui TTS, Whisper ASR, diffusion, embeddings, and GGUF export.</strong></p>
 
-| Modality | Methods | Dataset formats |
-|---|---|---|
-| `llm` | qlora_4bit, lora, dora, lora_plus, full_sft, cpt, dpo, orpo, grpo | chatml / sharegpt / alpaca / plain_text / preference / grpo JSONL |
-| `vlm` | qlora_4bit, lora, dora | vlm_jsonl |
-| `audio_music` | acestep_peft_lora, acestep_lycoris_lokr | acestep_folder |
-| `tts_voice` | chatterbox_lora, coqui_tts_finetune, tts_lora_generic | audio_transcript_jsonl, ljspeech |
-| `asr_whisper` | whisper_lora_8bit, whisper_lora_bf16 | audio_transcript_jsonl |
-| `diffusion` | diffusers_lora, lycoris_loha, lycoris_lokr, dreambooth_lora | image_caption_folder |
-| `embedding_cls` | embedding_contrastive_lora, reranker_lora, sequence_cls_lora | pairs / classification JSONL |
+  <p>
+    <a href="https://github.com/aivrar/rocko-train-studio/releases/latest"><img src="https://img.shields.io/github/v/release/aivrar/rocko-train-studio?style=flat-square&color=3159ff" alt="Latest Release" /></a>
+    <a href="https://github.com/aivrar/AgentRocko"><img src="https://img.shields.io/badge/Agent%20Rocko-App%20v1.5-3159ff?style=flat-square" alt="Agent Rocko App" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+    <a href="https://github.com/aivrar/rocko-train-studio/wiki"><img src="https://img.shields.io/badge/docs-Wiki-0ea5e9?style=flat-square" alt="App Wiki" /></a>
+  </p>
 
-`catalog_presets` returns the format of each dataset type and the RTX 3090 24 GB defaults.
+  <p>
+    <a href="https://github.com/aivrar/AgentRocko"><strong>Agent Rocko Hub</strong></a> ·
+    <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
+    <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-train-studio/wiki"><strong>App Wiki</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.1.0</code>)</strong></a> ·
+    <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 7 Rocko Apps</strong></a>
+  </p>
+</div>
 
-## Storage
+---
 
-Everything is written under `/var/lib/agent-rocko`. Input paths may also be on `E:` (`/mnt/e`).
-`C:`, other drives, `..`, control characters and symlink escapes are refused.
+## What It Does
 
-- App data, runs, logs, telemetry: `apps/rocko-train-studio/data/`
-- Starter datasets: `models/hf_datasets/<dataset_id>/`
-- Adapters: `models/lora/<modality>/<output_slug>/`; ACE-Step: `models/ace_step/custom/lora/<output_slug>/`
-- Exports: `models/lora/exports/<slug>/`
+**Rocko Train Studio** (`v0.1.0`) is a Tier 2 Overlay [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for full-spectrum local model and adapter training. It **reuses Agent Rocko's already-installed shared PyTorch/CUDA stack** with zero duplicate wheel bloat:
 
-Workers get `HF_HOME`, `HF_DATASETS_CACHE`, `TORCH_HOME` and `TMPDIR`/`TEMP`/`TMP` under that root.
-The shared interpreter comes from `components/runtime/.python-env/selected.json`
-(`<dir>/bin/python`), falling back to the app's own Python.
-`ROCKO_TRAIN_ROOT` relocates the tree and exists for tests.
+| Modality | Supported Methods | Dataset Formats |
+| --- | --- | --- |
+| **LLM** (`llm`) | `qlora_4bit`, `lora`, `dora`, `lora_plus`, `full_sft`, `cpt`, `dpo`, `orpo`, `grpo` | `chatml`, `sharegpt`, `alpaca`, `plain_text`, `preference`, `grpo` JSONL |
+| **VLM** (`vlm`) | `qlora_4bit`, `lora`, `dora` | `vlm_jsonl` |
+| **Music** (`audio_music`) | `acestep_peft_lora`, `acestep_lycoris_lokr` | `acestep_folder` |
+| **Voice / TTS** (`tts_voice`) | `chatterbox_lora`, `coqui_tts_finetune`, `tts_lora_generic` | `audio_transcript_jsonl`, `ljspeech` |
+| **ASR** (`asr_whisper`) | `whisper_lora_8bit`, `whisper_lora_bf16` | `audio_transcript_jsonl` |
+| **Diffusion** (`diffusion`) | `diffusers_lora`, `lycoris_loha`, `lycoris_lokr`, `dreambooth_lora` | `image_caption_folder` |
+| **Embeddings & Classifiers** (`embedding_cls`) | `embedding_contrastive_lora`, `reranker_lora`, `sequence_cls_lora` | pairs / classification JSONL |
 
-## Runs
+- **VRAM Estimator & Live Telemetry:** Analytical VRAM planner (`vram_estimate`), dry-run script validation, detached live GPU runs with `pause`/`resume`/`stop`, and live SVG loss curves in Canvas.
+- **Export & Registration:** `merge_safetensors`, `export_gguf_lora` (for `llama-server --lora`), 1-click `register_acestep` (directly into Agent Rocko's ACE-Step custom LoRA folder), and `eval_smoke` verification.
+- **Portable Storage Guardrails:** All runs, caches (`HF_HOME`, `TORCH_HOME`, `TMPDIR`), datasets, adapters, and exports stay strictly under `/var/lib/agent-rocko` (inputs may also be read from `E:`; `C:`, `..`, and symlink escapes are refused).
 
-`run_start` writes `train_script.py` and `config.json` into the run folder and starts a detached worker.
+## Install in Agent Rocko
 
-- `dry_run` (default) checks the script and dataset and writes **synthetic** telemetry. It loads no
-  model, produces no adapter and is not evidence that live training will work.
-- `live` trains with the shared Python. It may download the base model from Hugging Face.
+1. Download or launch [**Agent Rocko**](https://github.com/aivrar/AgentRocko/releases/latest) ([agentrocko.com](https://agentrocko.com/)).
+2. Open **Apps → Discover**, search `rocko-train-studio` (or `topic:agent-rocko-app`), and click **Install**.
+3. Click **Open in Canvas** to inspect hardware/packages (`runtime_status`), estimate VRAM, register a dataset, and start a dry-run or live training run.
 
-To repeat a run by hand: `python train_script.py config.json` inside the run folder.
-`pause`/`resume` use `SIGSTOP`/`SIGCONT`; a paused GPU process keeps its VRAM. If the worker is gone,
-`resume` restarts it: Trainer-based methods continue from the newest checkpoint, the custom loops
-(GRPO, embedding, diffusion, ACE-Step, Chatterbox) start again from step 0. `delete` removes the run
-record and, with `delete_files`, its run folder. Trained adapters are kept.
+## Agent Tools Exposed
 
-## Tool arguments
+`runtime_status`, `catalog_presets`, `vram_estimate`, `dataset_list`, `dataset_register`, `dataset_validate`, `dataset_delete`, `recipe_list`, `recipe_save`, `preflight`, `run_start`, `run_list`, `run_control`, `artifact_export`.
 
-`rocko-app.json` holds the exact closed schemas. Failures return
-`{ok:false, error:{code, message, current_revision?}}`; stale revisions use `apps.revision_conflict`.
+## Offline Tests
 
-- `dataset_register {name, modality, format, path | sample_rows[], dataset_id?, expected_revision?}`
-  (`sample_rows`: one JSON object per string)
-- `dataset_validate {dataset_id} | {path, format}`; `dataset_delete {dataset_id, expected_revision, delete_files?}`
-- `recipe_save {recipe fields, recipe_id?, expected_revision?}`; `preflight {recipe_id | recipe fields, mode?}`
-- `run_start {recipe_id, mode}`; `run_list {status?, limit?}`
-- `run_control {run_id, action, expected_revision, delete_files?, tail?}` (`read_logs` needs no revision)
-- `artifact_export {action, run_id | adapter_path, base_model?, output_slug?, prompt?, dry_run?}`
-
-Result shapes worth knowing: `packages` is `{name:{installed,version}}`; `label_counts` is
-`[{label,count}]`; each catalog method's `dataset_formats` is a comma-separated string; `errors` is `[{line,message}]`; `samples` and `logs` are string lists;
-`loss_history` is `[{step,train_loss,eval_loss?,learning_rate}]`. Absent values are omitted, never null.
-
-## Exports
-
-- `merge_safetensors`, `export_gguf_lora`: write a script and command, and start the job when the
-  libraries (and llama.cpp's `convert_lora_to_gguf.py`, via `ROCKO_LLAMA_CPP_DIR`) are present.
-- `register_acestep`: copies an ACE-Step adapter into the folder `ace_step_lora_attach` reads.
-- `eval_smoke`: checks adapter files and safetensors header. For LLM adapters with the libraries
-  present it also generates base and adapter outputs; call it again to read them.
-
-## Limits
-
-- VRAM figures are analytical estimates, not measurements.
-- Live trainers have not been run against real models in the offline tests. The ACE-Step, Chatterbox,
-  Coqui and Orpheus paths depend on those projects' Python APIs and may need adjusting to the installed
-  versions. A missing library stops the run with `missing_dependency`.
-- Diffusion training covers SDXL, SD3.5 and Flux.1; Wan and Qwen-Image are refused.
-- F5-TTS is not supported; other LM-backbone TTS models need `audio_codes` in each row.
-
-## Tests
-
-Standard library only, no network or GPU:
-
-```sh
-python -m unittest discover -s rocko-train-studio/tests -v
-pytest rocko-train-studio/tests
+```bash
+python -m unittest discover -s tests -v
 ```
 
-UI contract tests are skipped while `ui/` is absent.
+---
+
+## Part of the Agent Rocko Ecosystem
+
+This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) — an open-source, MIT-licensed local-first multi-agent AI desktop workspace for Windows and Linux. Install any official app directly from **Apps → Discover** inside Agent Rocko or browse [`topic:agent-rocko-app`](https://github.com/topics/agent-rocko-app).
+
+| Project | Version | What It Does | Links |
+| --- | --- | --- | --- |
+| [**Agent Rocko**](https://github.com/aivrar/AgentRocko) | **Core Hub** | Local-first multi-agent AI desktop workspace (Windows & Linux), Canvas apps & GPU creative studios | [Website](https://agentrocko.com/) · [Wiki](https://github.com/aivrar/AgentRocko/wiki) · [Windows `.exe`](https://github.com/aivrar/AgentRocko/releases/latest) |
+| [**Rocko App Manager**](https://github.com/aivrar/rocko-app-manager) | `v1.2.0` | Starter hub & visual App Builder — pin apps, wrap GitHub repos, design `rocko-app.json` blueprints | [Wiki](https://github.com/aivrar/rocko-app-manager/wiki) · [Releases](https://github.com/aivrar/rocko-app-manager/releases) |
+| [**Rocko DAW**](https://github.com/aivrar/rocko-daw) | `v0.2.3` | AI-native multi-track DAW — Web Audio synth, piano roll, MIDI, FluidSynth WAV, ACE Music V1 Flash | [Wiki](https://github.com/aivrar/rocko-daw/wiki) · [Releases](https://github.com/aivrar/rocko-daw/releases) |
+| [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.1.0` | Image-to-3D GLB/PBR asset generator wrapping `microsoft/TRELLIS.2` with Canvas 3D preview | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
+| [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.1.0` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
+| [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.1.0` | Audio-driven lip-sync talking-head video studio wrapping `TMElyralab/MuseTalk` + native TTS | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
+| [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.0` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, magnets & optional seeding | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
+| **Rocko Train Studio** *(this app)* | `v0.1.0` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion & GGUF export | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
+
+> **Explore more:** [agentrocko.com](https://agentrocko.com/) · [User Manual](https://agentrocko.com/manual/) · [All Projects](https://agentrocko.com/projects/) · [Rocko Apps Guide](https://github.com/aivrar/AgentRocko/wiki/Rocko-Apps)
 
 ## License
 
-MIT, see `LICENSE`.
+MIT — see [LICENSE](LICENSE).

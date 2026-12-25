@@ -1,0 +1,451 @@
+"""Offline tests for Rocko Train Studio (stdlib unittest; no network or GPU)."""
+import importlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+APP = Path(__file__).resolve().parents[1]
+UI = APP / "ui"
+
+_spec = importlib.util.spec_from_file_location("rts_main_under_test", APP / "src" / "main.py")
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+
+
+def module(name):
+    return importlib.import_module("rocko_train_studio_src." + name)
+
+
+paths, service, scripts, catalog, vram, export = (
+    module(n) for n in ("paths", "service", "scripts", "catalog", "vram", "export"))
+
+MANIFEST = json.loads((APP / "rocko-app.json").read_text(encoding="utf-8"))
+TOOL_NAMES = [
+    "runtime_status", "catalog_presets", "vram_estimate", "dataset_list", "dataset_register",
+    "dataset_validate", "dataset_delete", "recipe_list", "recipe_save", "preflight", "run_start",
+    "run_list", "run_control", "artifact_export"]
+SCHEMA_KEYS = {"type", "properties", "required", "additionalProperties", "items", "enum",
+               "minimum", "maximum", "maxLength", "maxItems", "description"}
+ALPACA = ['{"instruction": "say hi", "output": "hi"}', '{"instruction": "2+2", "output": "4"}']
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = Path(os.path.realpath(self.tmp))
+        env = mock.patch.dict(os.environ, {"ROCKO_TRAIN_ROOT": str(self.root), "ROCKO_TRAIN_DRY_DELAY": "0.02"})
+        env.start()
+        self.addCleanup(env.stop)
+        # No GPU or ML libraries are assumed; keep the probes deterministic.
+        for target, value in (("packages", {}), ("gpu_info", ("", 0.0))):
+            patch = mock.patch.object(service, target, lambda value=value: value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, tool, **args):
+        """Invoke a tool and check the reply against its closed output schema."""
+        result = main.invoke(tool, args, {})
+        schema = next(t for t in MANIFEST["tools"] if t["name"] == tool)["output_schema"]
+        service.check_schema(result, schema, tool)
+        self.assertLess(len(json.dumps(result).encode()), 40 * 1024)
+        return result
+
+    def ok(self, tool, **args):
+        result = self.call(tool, **args)
+        self.assertTrue(result["ok"], result)
+        return result
+
+    def fail_code(self, code, tool, **args):
+        result = self.call(tool, **args)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error"]["code"], code, result)
+        return result["error"]
+
+    def write(self, relative, data):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return path
+
+    def dataset(self, name="chat", rows=ALPACA):
+        return self.ok("dataset_register", name=name, modality="llm", format="alpaca_jsonl", sample_rows=rows)
+
+    def recipe(self, **extra):
+        self.dataset()
+        args = {"modality": "llm", "method": "qlora_4bit", "dataset_id": "chat", "output_slug": "demo", **extra}
+        return self.ok("recipe_save", **args)
+
+    def wait_for(self, run_id, *statuses):
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            run = next(r for r in self.ok("run_list")["runs"] if r["run_id"] == run_id)
+            if run["status"] in statuses:
+                return run
+            time.sleep(0.05)
+        self.fail(f"run never reached {statuses}")
+
+
+class ManifestTests(unittest.TestCase):
+    def test_fixed_fields(self):
+        expected = {
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.1.0", "tier": 2,
+            "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
+            "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
+                       "allow_source_builds": False},
+            "resources": {"gpu": True, "min_vram_mb": 4096, "max_timeout_seconds": 86400},
+            "permissions": ["data.read", "data.write", "network", "gpu.use"], "ui": {"entrypoint": "ui/index.html"}}
+        for key, value in expected.items():
+            self.assertEqual(MANIFEST[key], value, key)
+        self.assertEqual([t["name"] for t in MANIFEST["tools"]], TOOL_NAMES)
+        self.assertEqual(sorted(service.TOOLS), sorted(TOOL_NAMES))
+
+    def test_schemas_are_closed_small_and_shallow(self):
+        def walk(node, depth):
+            self.assertLessEqual(depth, 6)
+            self.assertLessEqual(set(node), SCHEMA_KEYS)
+            self.assertIsInstance(node["type"], str)
+            if node["type"] == "object":
+                self.assertIs(node["additionalProperties"], False)
+                for child in node["properties"].values():
+                    walk(child, depth + 1)
+            if node["type"] == "array":
+                walk(node["items"], depth + 1)
+
+        for tool in MANIFEST["tools"]:
+            for key in ("input_schema", "output_schema"):
+                with self.subTest(tool=tool["name"], schema=key):
+                    walk(tool[key], 1)
+                    self.assertLessEqual(len(json.dumps(tool[key]).encode()), 8192)
+
+    def test_platform_loader_accepts_manifest(self):
+        try:
+            from agent_rocko.apps.manifest import load_manifest_file
+        except ImportError:
+            self.skipTest("agent_rocko is not importable")
+        load_manifest_file(APP / "rocko-app.json")
+
+    def test_license(self):
+        text = (APP / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", text)
+        self.assertIn("Copyright (c) 2026 Agent Rocko contributors", text)
+
+
+class PathTests(Base):
+    def test_rejects_unsafe_paths(self):
+        for bad in ("C:\\Windows", "c:/x", "D:/x", "/mnt/c/x", "/etc/passwd", "relative/x", "",
+                    f"{self.root}/a/../b", f"{self.root}/a\n", f"{self.root}/a\x00", "\t/mnt/e/x",
+                    "//server/share", "E:relative"):
+            with self.subTest(bad=bad), self.assertRaises(paths.ToolError):
+                paths.safe_path(bad)
+
+    def test_allows_root_and_e_drive(self):
+        self.assertEqual(paths.safe_path(f"{self.root}/models"), self.root / "models")
+        self.assertTrue(str(paths.safe_path("E:\\data\\x")).endswith("data/x"))
+
+    def test_rejects_symlink_escape(self):
+        (self.root / "link").symlink_to("/etc")
+        with self.assertRaises(paths.ToolError) as caught:
+            paths.safe_path(f"{self.root}/link/passwd")
+        self.assertEqual(caught.exception.code, "path.symlink_escape")
+
+    def test_worker_env_stays_under_root(self):
+        env = paths.worker_env()
+        for key in ("HF_HOME", "HF_DATASETS_CACHE", "TORCH_HOME", "TMPDIR", "TEMP", "TMP", "XDG_CACHE_HOME"):
+            self.assertTrue(env[key].startswith(str(self.root) + "/"), key)
+
+    def test_default_root(self):
+        with mock.patch.dict(os.environ, {"ROCKO_TRAIN_ROOT": ""}):
+            self.assertEqual(paths.env_vars()["HF_HOME"], "/var/lib/agent-rocko/models/hub")
+
+    def test_shared_python_discovery(self):
+        self.assertEqual(paths.shared_python(), sys.executable)
+        base = "components/runtime/.python-env"
+        interpreter = self.write(f"{base}/env-1/bin/python", "")
+        for selected in ({"selected": "env-1"}, {"path": str(interpreter.parent.parent)}, "env-1"):
+            self.write(f"{base}/selected.json", json.dumps(selected))
+            self.assertEqual(paths.shared_python(), str(interpreter))
+        self.write(f"{base}/selected.json", json.dumps({"path": "/usr"}))
+        self.assertEqual(paths.shared_python(), sys.executable)
+
+
+class CatalogAndVramTests(Base):
+    def test_runtime_status_and_catalog(self):
+        status = self.ok("runtime_status")
+        self.assertFalse(status["cuda_available"])
+        self.assertEqual(status["env_vars"], paths.env_vars())
+        modalities = self.ok("catalog_presets")["modalities"]
+        self.assertEqual([m["id"] for m in modalities], [
+            "llm", "vlm", "audio_music", "tts_voice", "asr_whisper", "diffusion", "embedding_cls"])
+        methods = self.call("vram_estimate")  # defaults alone are enough
+        self.assertTrue(methods["ok"])
+
+    def test_every_method_generates_a_compilable_script_and_estimate(self):
+        for modality, spec in catalog.MODALITIES.items():
+            for method in spec["methods"]:
+                with self.subTest(method=f"{modality}/{method['id']}"):
+                    compile(scripts.build(modality, method["id"]), "train_script.py", "exec")
+                    result = self.ok("vram_estimate", modality=modality, method=method["id"], gpu_vram_gb=24)
+                    parts = sum(result[k] for k in (
+                        "weights_gb", "optimizer_gb", "gradients_gb", "activations_gb", "overhead_gb"))
+                    self.assertAlmostEqual(parts, result["total_gb"], delta=0.05)
+
+    def test_vram_fits_and_oom(self):
+        small = self.ok("vram_estimate", modality="llm", method="qlora_4bit", model_params_b=7, gpu_vram_gb=24)
+        big = self.ok("vram_estimate", modality="llm", method="full_sft", model_params_b=70, gpu_vram_gb=8)
+        self.assertTrue(small["fits"])
+        self.assertFalse(big["fits"])
+        self.assertLess(big["headroom_gb"], 0)
+        self.assertTrue(big["recommendations"])
+
+    def test_invalid_arguments(self):
+        self.fail_code("args.invalid", "vram_estimate", bogus=1)
+        self.fail_code("args.invalid", "vram_estimate", batch_size=0)
+        self.fail_code("args.invalid", "vram_estimate", modality="llm", method="whisper_lora_8bit")
+        self.assertEqual(main.invoke("nope", {})["error"]["code"], "tool.unknown")
+
+
+class DatasetTests(Base):
+    def validate(self, path, fmt):
+        return self.ok("dataset_validate", path=str(path), format=fmt)
+
+    def test_inline_register_update_delete(self):
+        first = self.dataset()
+        self.assertEqual((first["valid_count"], first["invalid_count"]), (2, 0))
+        self.fail_code("apps.revision_conflict", "dataset_register", name="chat", modality="llm",
+                       format="alpaca_jsonl", sample_rows=ALPACA)
+        second = self.ok("dataset_register", name="chat", modality="llm", format="alpaca_jsonl",
+                         sample_rows=ALPACA[:1], expected_revision=first["revision"])
+        self.assertEqual(second["item_count"], 1)
+        self.assertEqual(self.ok("dataset_list")["total"], 1)
+        gone = self.ok("dataset_delete", dataset_id="chat", expected_revision=second["revision"], delete_files=True)
+        self.assertTrue(gone["files_deleted"])
+        self.assertFalse(Path(second["path"]).exists())
+
+    def test_delete_never_removes_user_folders(self):
+        data = self.write("user/data.jsonl", ALPACA[0])
+        saved = self.ok("dataset_register", name="mine", modality="llm", format="alpaca_jsonl", path=str(data))
+        self.ok("dataset_delete", dataset_id="mine", expected_revision=saved["revision"], delete_files=True)
+        self.assertTrue(data.exists())
+
+    def test_malformed_jsonl_reports_lines(self):
+        data = self.write("d/bad.jsonl", ALPACA[0] + "\nnot json\n[1]\n{}\n")
+        report = self.validate(data, "alpaca_jsonl")
+        self.assertEqual((report["valid_count"], report["invalid_count"]), (1, 3))
+        self.assertEqual([e["line"] for e in report["errors"]], [2, 3, 4])
+
+    def test_all_text_formats(self):
+        samples = {
+            "chatml_jsonl": {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]},
+            "sharegpt_jsonl": {"conversations": [{"from": "human", "value": "a"}, {"from": "gpt", "value": "b"}]},
+            "preference_jsonl": {"prompt": "p", "chosen": "c", "rejected": "r"},
+            "grpo_jsonl": {"prompt": "p", "answer": "4", "verifier": "numeric"},
+            "pairs_jsonl": {"query": "q", "positive": "p", "negative": "n"},
+            "classification_jsonl": {"text": "t", "label": "spam"},
+        }
+        for fmt, row in samples.items():
+            with self.subTest(fmt=fmt):
+                report = self.validate(self.write(f"f/{fmt}.jsonl", json.dumps(row)), fmt)
+                self.assertEqual(report["valid_count"], 1, report)
+        self.assertEqual(report["label_counts"], [{"label": "spam", "count": 1}])
+        self.assertEqual(self.validate(self.write("f/t.txt", "one\ntwo\n"), "plain_text")["valid_count"], 2)
+
+    def test_media_formats(self):
+        wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
+        self.write("au/a.wav", wav)
+        self.write("au/data.jsonl", '{"audio":"a.wav","text":"hi"}\n{"audio":"gone.wav","text":"x"}\n')
+        report = self.validate(self.root / "au", "audio_transcript_jsonl")
+        self.assertEqual((report["valid_count"], report["missing_files"]), (1, ["gone.wav"]))
+        self.write("lj/wavs/a.wav", wav)
+        self.write("lj/metadata.csv", "a|hello|hello\n")
+        self.assertEqual(self.validate(self.root / "lj", "ljspeech")["valid_count"], 1)
+        self.write("ace/s.wav", wav)
+        self.write("ace/s.caption.txt", "lofi")
+        self.assertEqual(self.validate(self.root / "ace", "acestep_folder")["invalid_count"], 1)
+        self.write("ace/s.lyrics.txt", "[instrumental]")
+        self.assertEqual(self.validate(self.root / "ace", "acestep_folder")["valid_count"], 1)
+        self.write("img/a.png", b"\x89PNG....")
+        self.write("img/b.png", b"\x89PNG....")
+        self.write("img/a.txt", "a cat")
+        report = self.validate(self.root / "img", "image_caption_folder")
+        self.assertEqual((report["valid_count"], report["invalid_count"]), (1, 1))
+        row = {"images": ["a.png"], "messages": [{"role": "assistant", "content": "cat"}]}
+        unsafe = dict(row, images=["C:/secret.png"])
+        data = self.write("img/v.jsonl", json.dumps(row) + "\n" + json.dumps(unsafe) + "\n")
+        report = self.validate(data, "vlm_jsonl")
+        self.assertEqual((report["valid_count"], report["invalid_count"]), (1, 1))
+
+
+class RecipeAndPreflightTests(Base):
+    def test_crud_and_conflict(self):
+        saved = self.recipe(lora_rank=8)
+        updated = self.ok("recipe_save", recipe_id=saved["recipe_id"], expected_revision=saved["revision"],
+                          batch_size=4)
+        self.assertEqual((updated["revision"], updated["recipe"]["lora_rank"], updated["recipe"]["batch_size"]),
+                         (2, 8, 4))
+        error = self.fail_code("apps.revision_conflict", "recipe_save", recipe_id=saved["recipe_id"],
+                               expected_revision=1, batch_size=1)
+        self.assertEqual(error["current_revision"], 2)
+        self.assertEqual(self.ok("recipe_list")["total"], 1)
+
+    def test_preflight(self):
+        saved = self.recipe()
+        dry = self.ok("preflight", recipe_id=saved["recipe_id"], mode="dry_run")
+        self.assertTrue(dry["ready"], dry)
+        live = self.ok("preflight", recipe_id=saved["recipe_id"])
+        self.assertFalse(live["ready"])
+        self.assertFalse(live["packages_ok"])
+        missing = self.ok("preflight", modality="llm", method="lora", dataset_id="nope", mode="dry_run")
+        self.assertFalse(missing["ready"])
+        self.assertFalse(missing["dataset_ok"])
+        wrong = self.ok("preflight", modality="llm", method="dpo", dataset_id="chat", mode="dry_run")
+        self.assertIn("dataset.format", [i["code"] for i in wrong["issues"]])
+        self.fail_code("path.forbidden_drive", "preflight", modality="llm", method="lora", base_model="C:/model")
+        self.fail_code("preflight.failed", "run_start", recipe_id=saved["recipe_id"], mode="live")
+
+
+class RunTests(Base):
+    def test_dry_run_lifecycle(self):
+        saved = self.recipe()
+        started = self.ok("run_start", recipe_id=saved["recipe_id"], mode="dry_run")
+        script = Path(started["script_path"])
+        self.assertTrue(script.is_file())
+        self.assertTrue((script.parent / "config.json").is_file())
+        done = self.wait_for(started["run_id"], "completed", "failed")
+        logs = self.ok("run_control", run_id=started["run_id"], action="read_logs")
+        self.assertEqual(done["status"], "completed", logs)
+        self.assertEqual(done["progress_pct"], 100)
+        self.assertEqual(done["current_step"], done["total_steps"])
+        self.assertTrue(done["loss_history"])
+        self.assertIn("train_loss", done)
+        self.assertTrue(logs["telemetry"])
+        self.assertTrue(any("SYNTHETIC" in line for line in logs["logs"]))
+        self.assertFalse(Path(done["output_dir"]).exists(), "a dry run must not create an adapter")
+        self.fail_code("apps.revision_conflict", "run_control", run_id=started["run_id"], action="delete",
+                       expected_revision=1)
+        gone = self.ok("run_control", run_id=started["run_id"], action="delete",
+                       expected_revision=done["revision"], delete_files=True)
+        self.assertTrue(gone["deleted"])
+        self.assertFalse(script.parent.exists())
+        self.assertEqual(self.ok("run_list")["total"], 0)
+
+    def test_pause_resume_cancel(self):
+        os.environ["ROCKO_TRAIN_DRY_DELAY"] = "1"
+        saved = self.recipe(max_steps=100)
+        run_id = self.ok("run_start", recipe_id=saved["recipe_id"], mode="dry_run")["run_id"]
+
+        def control(action, revision):
+            return self.ok("run_control", run_id=run_id, action=action, expected_revision=revision)
+
+        try:
+            running = self.wait_for(run_id, "running")
+            paused = control("pause", running["revision"])
+            self.assertEqual(paused["status"], "paused")
+            resumed = control("resume", paused["revision"])
+            self.assertEqual(resumed["status"], "running")
+            self.fail_code("run.bad_state", "run_control", run_id=run_id, action="delete",
+                           expected_revision=resumed["revision"])
+            self.assertEqual(control("cancel", resumed["revision"])["status"], "cancelled")
+            time.sleep(0.5)
+            self.assertIsNone(service._pid(run_id))
+            self.assertEqual(self.wait_for(run_id, "cancelled")["status"], "cancelled")
+        finally:
+            pid = service._pid(run_id)
+            if pid:
+                service._signal(pid, 9)
+
+
+class ExportTests(Base):
+    def adapter(self, modality, slug):
+        header = json.dumps({"w": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
+        folder = (paths.acestep_lora_root() if modality == "audio_music" else paths.lora_root() / modality) / slug
+        folder.mkdir(parents=True)
+        (folder / "adapter_model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * 8)
+        (folder / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "org/base"}))
+        return folder
+
+    def export(self, action, **args):
+        return self.ok("artifact_export", action=action, **args)
+
+    def test_five_actions(self):
+        llm = self.adapter("llm", "demo")
+        listed = self.export("list")["artifacts"]
+        self.assertEqual([(a["name"], a["modality"]) for a in listed], [("demo", "llm")])
+        merged = self.export("merge_safetensors", adapter_path=str(llm), dry_run=True)
+        compile(Path(merged["script_path"]).read_text(), "merge", "exec")
+        gguf = self.export("export_gguf_lora", adapter_path=str(llm), dry_run=True)
+        self.assertIn("--lora", gguf["snippet"])
+        self.assertIn("/lora-adapters", gguf["snippet"])
+        self.assertIn("HF_HOME=" + str(self.root), Path(gguf["script_path"]).read_text())
+        receipt = self.export("eval_smoke", adapter_path=str(llm), dry_run=True)["eval_result"]
+        self.assertTrue(receipt["passed"])
+        self.assertEqual(receipt["status"], "static_only")
+        music = self.write("trained/song/lokr_weights.safetensors", b"x").parent
+        self.fail_code("export.unsupported", "artifact_export", action="register_acestep", adapter_path=str(llm))
+        (music / "rocko_training.json").write_text('{"modality":"audio_music"}')
+        registered = self.export("register_acestep", adapter_path=str(music))
+        self.assertEqual(Path(registered["output_path"]), paths.acestep_lora_root() / "song")
+        self.assertTrue((paths.acestep_lora_root() / "song" / "lokr_weights.safetensors").is_file())
+        self.fail_code("export.exists", "artifact_export", action="register_acestep", adapter_path=str(music))
+
+    def test_corrupt_weights_fail_eval(self):
+        folder = self.adapter("llm", "broken")
+        (folder / "adapter_model.safetensors").write_bytes(b"garbage-bytes")
+        self.assertFalse(self.export("eval_smoke", adapter_path=str(folder))["eval_result"]["passed"])
+
+    def test_source_is_guarded(self):
+        self.fail_code("export.no_source", "artifact_export", action="eval_smoke")
+        self.fail_code("path.outside_root", "artifact_export", action="eval_smoke", adapter_path="/etc")
+
+
+def _ui_source(pattern):
+    """UI text with comments removed."""
+    text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(UI.glob(pattern)))
+    text = re.sub(r"/\*.*?\*/|<!--.*?-->", "", text, flags=re.S)
+    return re.sub(r"(?m)^\s*//.*$|\s//\s.*$", "", text)
+
+
+@unittest.skipUnless((UI / "bridge.js").is_file() and (UI / "app.js").is_file(), "ui/ is not built yet")
+class UiContractTests(unittest.TestCase):
+    def test_bridge_sends_arguments(self):
+        bridge = _ui_source("bridge.js")
+        self.assertIn("rocko-app-bridge", bridge)
+        self.assertRegex(bridge, r"\barguments\s*:")
+        self.assertNotRegex(bridge, r"type:\s*['\"]app\.invoke['\"][^}]*\bargs\s*[,:\n]\s*[},]")
+
+    def test_replace_children_filters_nulls(self):
+        app = _ui_source("app.js")
+        for match in re.finditer(r"replaceChildren\(", app):
+            depth, end = 1, match.end()
+            while depth and end < len(app):
+                depth += {"(": 1, ")": -1}.get(app[end], 0)
+                end += 1
+            call = app[match.end():end - 1].strip()
+            if call:
+                self.assertIn(".filter(Boolean)", call)
+
+    def test_no_forbidden_apis_or_external_urls(self):
+        scripts_text = _ui_source("*.js")
+        for banned in ("innerHTML", "localStorage", "sessionStorage", "document.cookie", "XMLHttpRequest"):
+            self.assertNotIn(banned, scripts_text)
+        self.assertNotRegex(scripts_text, r"\bfetch\s*\(")
+        everything = scripts_text + _ui_source("*.html") + _ui_source("*.css")
+        self.assertNotRegex(everything, r"(?:src|href)\s*=\s*['\"]https?:|url\(\s*['\"]?https?:|@import\s+['\"]https?:")
+
+    def test_invoked_tools_exist(self):
+        called = set(re.findall(r"\b(?:invoke|callTool|call)\(\s*['\"]([a-z]+_[a-z_]+)['\"]", _ui_source("*.js")))
+        self.assertLessEqual(called, set(TOOL_NAMES))
+
+
+if __name__ == "__main__":
+    unittest.main()

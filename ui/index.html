@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rocko Train Studio</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-mode="regular">
+  <div id="app-shell" class="app-shell">
+    <header class="app-header">
+      <div class="brand-cluster">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <rect x="2" y="2" width="24" height="24" rx="6" stroke="#3b82f6" stroke-width="2" fill="#0f172a"/>
+            <path d="M7 19L12 11L16 15L21 8" stroke="#10b981" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="21" cy="8" r="2.2" fill="#f59e0b"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>Rocko Train Studio</h1>
+            <span class="version-pill">v0.1.0</span>
+          </div>
+          <p class="brand-subtitle">Full-Spectrum Local Model &amp; Adapter Trainer</p>
+        </div>
+      </div>
+
+      <div class="header-status">
+        <span id="bridge-status-pill" class="pill pill-amber">Connecting</span>
+        <span id="gpu-status-pill" class="pill pill-muted tabular">GPU: Probing...</span>
+        <button id="active-runs-pill" type="button" class="pill pill-blue pill-btn tabular" title="Jump to Live Runs">
+          0 Active Runs
+        </button>
+        <button id="refresh-all-btn" type="button" class="btn btn-secondary btn-sm">
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="Rocko Train Studio sections">
+      <button id="tab-btn-studio" type="button" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-studio" data-tab="studio">
+        <span>Studio &amp; Presets</span>
+        <span class="tab-count tabular" id="tab-count-studio">7</span>
+      </button>
+      <button id="tab-btn-datasets" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-datasets" data-tab="datasets">
+        <span>Datasets</span>
+        <span class="tab-count tabular" id="tab-count-datasets">0</span>
+      </button>
+      <button id="tab-btn-builder" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-builder" data-tab="builder">
+        <span>Train Builder &amp; VRAM</span>
+        <span class="tab-dot" id="tab-vram-dot" aria-hidden="true"></span>
+      </button>
+      <button id="tab-btn-runs" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-runs" data-tab="runs">
+        <span>Live Runs &amp; Curves</span>
+        <span class="tab-count tabular" id="tab-count-runs">0</span>
+      </button>
+      <button id="tab-btn-exports" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-exports" data-tab="exports">
+        <span>Exports &amp; Deploy</span>
+        <span class="tab-count tabular" id="tab-count-exports">0</span>
+      </button>
+    </nav>
+
+    <div id="status-banner-host" class="banner-host" aria-live="polite"></div>
+
+    <main class="app-main">
+      <!-- TAB 1: STUDIO & PRESETS -->
+      <section id="panel-studio" class="tab-panel is-active" role="tabpanel" aria-labelledby="tab-btn-studio">
+        <div class="panel-grid runtime-grid">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>GPU &amp; Shared ML Runtime</h2>
+                <p class="card-sub">Reuses Agent Rocko shared PyTorch/CUDA stack with portable E: / /var/lib/agent-rocko storage</p>
+              </div>
+              <button id="probe-runtime-btn" type="button" class="btn btn-secondary btn-sm">Re-probe Runtime</button>
+            </div>
+            <div id="runtime-summary-grid" class="kpi-grid"></div>
+            <div id="runtime-env-list" class="env-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>ML Stack Capabilities</h2>
+                <p class="card-sub">Detected libraries inside shared runtime (never auto-installs)</p>
+              </div>
+              <span id="pkg-summary-pill" class="pill pill-muted tabular">0 / 0 detected</span>
+            </div>
+            <div id="runtime-packages-grid" class="pkg-pill-grid"></div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>7-Modality Training Presets</h2>
+              <p class="card-sub">Select a domain to load RTX 3090 24 GB defaults directly into Train Builder</p>
+            </div>
+            <div id="modality-filter-bar" class="filter-group" role="group" aria-label="Filter modalities"></div>
+          </div>
+          <div id="presets-grid" class="presets-grid"></div>
+        </article>
+      </section>
+
+      <!-- TAB 2: DATASETS -->
+      <section id="panel-datasets" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-datasets" hidden>
+        <div class="split-layout datasets-layout">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Register Dataset</h2>
+                <p class="card-sub">Register a local E: / /var/lib/agent-rocko folder or create an inline starter dataset</p>
+              </div>
+            </div>
+
+            <div class="segmented-control" role="group" aria-label="Dataset registration source">
+              <button id="ds-mode-path-btn" type="button" class="seg-btn is-active" data-ds-mode="path">Local Path (E: / /var/lib/agent-rocko)</button>
+              <button id="ds-mode-inline-btn" type="button" class="seg-btn" data-ds-mode="inline">Inline Starter (sample_rows)</button>
+            </div>
+
+            <form id="dataset-register-form" class="form-stack" novalidate>
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="ds-name">Dataset Name</label>
+                  <input id="ds-name" name="name" type="text" maxlength="120" placeholder="e.g. my-chatml-sft" required>
+                </div>
+                <div class="field">
+                  <label for="ds-modality">Modality</label>
+                  <select id="ds-modality" name="modality"></select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="ds-format">Dataset Format</label>
+                <select id="ds-format" name="format"></select>
+              </div>
+
+              <div id="ds-path-group" class="field">
+                <label for="ds-path">Path on E: or /var/lib/agent-rocko</label>
+                <input id="ds-path" name="path" type="text" maxlength="500" placeholder="/var/lib/agent-rocko/models/hf_datasets/my-dataset.jsonl">
+                <span class="field-hint">Strict path guard: only E: / /mnt/e / /var/lib/agent-rocko paths are permitted (never C: or ..).</span>
+              </div>
+
+              <div id="ds-inline-group" class="field" hidden>
+                <div class="label-row">
+                  <label for="ds-samples-json">Inline Starter Rows (JSON array of objects or JSONL)</label>
+                  <button id="ds-fill-example-btn" type="button" class="btn btn-ghost btn-xs">Insert Format Example</button>
+                </div>
+                <textarea id="ds-samples-json" name="sample_rows" rows="8" class="mono-input" placeholder='[{"messages": [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi!"}]}]'></textarea>
+                <span class="field-hint">Sent as sample_rows (up to 500 rows, max 8000 chars per row). Folder formats require Local Path mode.</span>
+              </div>
+
+              <div class="form-actions">
+                <button id="ds-register-submit-btn" type="submit" class="btn btn-primary">Register &amp; Validate</button>
+              </div>
+            </form>
+          </article>
+
+          <div class="stack-col">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Registered Datasets</h2>
+                  <p class="card-sub">Inspect counts, validate samples, or bind directly to a recipe</p>
+                </div>
+                <button id="refresh-datasets-btn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+              </div>
+              <div id="datasets-list-host" class="list-host"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Validation Report &amp; Sample Preview</h2>
+                  <p class="card-sub" id="ds-validation-subtitle">Select or register a dataset to view schema checks and sample rows</p>
+                </div>
+              </div>
+              <div id="dataset-validation-host" class="validation-host"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: TRAIN BUILDER & VRAM -->
+      <section id="panel-builder" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-builder" hidden>
+        <div class="builder-topbar card">
+          <div class="builder-recipes-row">
+            <div class="field inline-field">
+              <label for="recipe-select">Saved Recipe</label>
+              <select id="recipe-select"></select>
+            </div>
+            <div class="builder-recipe-meta">
+              <span id="recipe-rev-pill" class="pill pill-muted tabular">Unsaved draft</span>
+              <button id="new-recipe-btn" type="button" class="btn btn-secondary btn-sm">New Recipe</button>
+              <button id="save-recipe-btn" type="button" class="btn btn-primary btn-sm">Save Recipe</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-layout builder-layout">
+          <form id="recipe-builder-form" class="card form-stack" novalidate>
+            <div class="card-header">
+              <div>
+                <h2>Training Recipe Configuration</h2>
+                <p class="card-sub">Configure modality, adapter method, target modules, and training hyperparameters</p>
+              </div>
+            </div>
+
+            <div class="form-section-title">Model, Modality &amp; Data</div>
+            <div class="form-row two-col">
+              <div class="field">
+                <label for="cfg-modality">Modality</label>
+                <select id="cfg-modality" name="modality"></select>
+              </div>
+              <div class="field">
+                <label for="cfg-method">Method</label>
+                <select id="cfg-method" name="method"></select>
+              </div>
+            </div>
+
+            <div class="form-row two-col">
+              <div class="field">
+                <label for="cfg-base-model">Base Model (HF Repo ID or E: Path)</label>
+                <input id="cfg-base-model" name="base_model" type="text" maxlength="500" placeholder="Qwen/Qwen2.5-7B-Instruct" required>
+              </div>
+              <div class="field">
+                <label for="cfg-output-slug">Output Adapter Slug</label>
+                <input id="cfg-output-slug" name="output_slug" type="text" maxlength="64" placeholder="qwen25-7b-qlora" required>
+              </div>
+            </div>
+
+            <div class="form-row two-col">
+              <div class="field">
+                <label for="cfg-dataset-id">Registered Dataset</label>
+                <select id="cfg-dataset-id" name="dataset_id"></select>
+              </div>
+              <div class="field">
+                <label for="cfg-trigger-word">Trigger Word (optional, Diffusion / ACE-Step)</label>
+                <input id="cfg-trigger-word" name="trigger_word" type="text" maxlength="120" placeholder="e.g. cyber-synth">
+              </div>
+            </div>
+
+            <div class="form-section-title">Adapter &amp; Precision</div>
+            <div class="form-row four-col">
+              <div class="field">
+                <label for="cfg-lora-rank">LoRA Rank (r)</label>
+                <input id="cfg-lora-rank" name="lora_rank" type="number" min="1" max="512" step="1" value="16" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-lora-alpha">LoRA Alpha</label>
+                <input id="cfg-lora-alpha" name="lora_alpha" type="number" min="1" max="1024" step="1" value="32" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-lora-dropout">LoRA Dropout</label>
+                <input id="cfg-lora-dropout" name="lora_dropout" type="number" min="0" max="0.9" step="0.01" value="0.05" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-precision">Precision</label>
+                <select id="cfg-precision" name="precision">
+                  <option value="bf16">bf16</option>
+                  <option value="fp16">fp16</option>
+                  <option value="fp32">fp32</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="cfg-target-modules">Target Modules (comma-separated)</label>
+              <input id="cfg-target-modules" name="target_modules" type="text" class="mono-input" placeholder="q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj">
+            </div>
+
+            <div class="form-section-title">Optimization &amp; Schedule</div>
+            <div class="form-row three-col">
+              <div class="field">
+                <label for="cfg-learning-rate">Learning Rate</label>
+                <input id="cfg-learning-rate" name="learning_rate" type="number" min="0" max="1" step="0.00001" value="0.0002" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-lr-scheduler">LR Scheduler</label>
+                <select id="cfg-lr-scheduler" name="lr_scheduler">
+                  <option value="cosine">cosine</option>
+                  <option value="linear">linear</option>
+                  <option value="constant">constant</option>
+                  <option value="constant_with_warmup">constant_with_warmup</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfg-optimizer">Optimizer</label>
+                <select id="cfg-optimizer" name="optimizer">
+                  <option value="adamw">adamw</option>
+                  <option value="adamw_8bit">adamw_8bit</option>
+                  <option value="lion">lion</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row four-col">
+              <div class="field">
+                <label for="cfg-epochs">Epochs</label>
+                <input id="cfg-epochs" name="epochs" type="number" min="1" max="10000" step="1" value="3" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-max-steps">Max Steps (0 = auto)</label>
+                <input id="cfg-max-steps" name="max_steps" type="number" min="0" max="10000000" step="1" value="0" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-batch-size">Micro Batch Size</label>
+                <input id="cfg-batch-size" name="batch_size" type="number" min="1" max="512" step="1" value="2" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-grad-accum">Grad Accum</label>
+                <input id="cfg-grad-accum" name="grad_accum" type="number" min="1" max="512" step="1" value="4" class="tabular">
+              </div>
+            </div>
+
+            <div class="form-row three-col">
+              <div class="field">
+                <label for="cfg-max-seq-len">Max Seq Len</label>
+                <input id="cfg-max-seq-len" name="max_seq_len" type="number" min="16" max="1000000" step="1" value="2048" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-save-steps">Save Steps</label>
+                <input id="cfg-save-steps" name="save_steps" type="number" min="1" max="1000000" step="1" value="200" class="tabular">
+              </div>
+              <div class="field">
+                <label for="cfg-eval-steps">Eval Steps</label>
+                <input id="cfg-eval-steps" name="eval_steps" type="number" min="1" max="1000000" step="1" value="100" class="tabular">
+              </div>
+            </div>
+
+            <label class="checkbox-row" for="cfg-grad-checkpointing">
+              <input id="cfg-grad-checkpointing" name="grad_checkpointing" type="checkbox" checked>
+              <span>Enable Gradient Checkpointing (recommended for 24 GB GPUs)</span>
+            </label>
+
+            <div class="form-section-title">Method-Specific Options (JSON)</div>
+            <div id="method-quick-options" class="quick-options-row"></div>
+            <div class="field">
+              <label for="cfg-method-options">method_options (optional JSON object)</label>
+              <textarea id="cfg-method-options" name="method_options" rows="3" class="mono-input" placeholder='{"eval_split": 0.1}'></textarea>
+            </div>
+          </form>
+
+          <div class="stack-col sticky-rail">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Live VRAM Budget</h2>
+                  <p class="card-sub">Real-time memory breakdown via vram_estimate</p>
+                </div>
+                <span id="vram-fit-pill" class="pill pill-muted">Calculating...</span>
+              </div>
+
+              <div class="form-row two-col compact-row">
+                <div class="field">
+                  <label for="vram-model-params">Model Size (B params)</label>
+                  <input id="vram-model-params" type="number" min="0.01" max="1000" step="0.1" value="8" class="tabular">
+                </div>
+                <div class="field">
+                  <label for="vram-gpu-gb">Target GPU VRAM (GB)</label>
+                  <input id="vram-gpu-gb" type="number" min="1" max="1024" step="1" value="24" class="tabular">
+                </div>
+              </div>
+
+              <div class="vram-meter-wrap">
+                <div class="vram-headline">
+                  <span id="vram-total-readout" class="vram-total tabular">0.00 / 24.0 GB</span>
+                  <span id="vram-util-readout" class="vram-util tabular">0%</span>
+                </div>
+                <div id="vram-bar-track" class="vram-bar-track" role="img" aria-label="VRAM memory utilization breakdown"></div>
+                <div id="vram-legend" class="vram-legend"></div>
+              </div>
+
+              <div id="vram-recommendations" class="recs-list"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Preflight &amp; Launch</h2>
+                  <p class="card-sub">Verify E: disk, packages, dataset, and VRAM before training</p>
+                </div>
+              </div>
+
+              <div class="launch-btn-stack">
+                <button id="run-preflight-btn" type="button" class="btn btn-secondary">Run Preflight Check</button>
+                <div class="launch-pair">
+                  <button id="launch-dry-run-btn" type="button" class="btn btn-blue">Dry-Run Verify</button>
+                  <button id="launch-live-btn" type="button" class="btn btn-emerald">Launch GPU Run</button>
+                </div>
+              </div>
+
+              <div id="launch-confirm-host" class="inline-confirm-host"></div>
+              <div id="preflight-result-host" class="preflight-host"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: LIVE RUNS & CURVES -->
+      <section id="panel-runs" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-runs" hidden>
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Training Runs</h2>
+              <p class="card-sub">Monitor active GPU workers, dry-run verifications, checkpoints, and telemetry</p>
+            </div>
+            <div class="runs-toolbar">
+              <div id="runs-filter-bar" class="filter-group" role="group" aria-label="Filter runs"></div>
+              <label class="checkbox-inline" for="runs-autopoll">
+                <input id="runs-autopoll" type="checkbox" checked>
+                <span>Live Poll</span>
+              </label>
+              <button id="refresh-runs-btn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+            </div>
+          </div>
+          <div id="runs-table-host" class="table-wrap"></div>
+        </article>
+
+        <div id="run-detail-stage" class="split-layout runs-detail-layout">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 id="run-detail-title">Loss Curve &amp; Telemetry</h2>
+                <p class="card-sub" id="run-detail-subtitle">Select a run above to inspect live step metrics and SVG loss curves</p>
+              </div>
+              <div id="run-control-actions" class="action-row"></div>
+            </div>
+            <div id="run-confirm-host" class="inline-confirm-host"></div>
+            <div id="run-telemetry-kpis" class="kpi-grid run-kpi-grid"></div>
+            <div id="run-loss-chart-host" class="chart-host"></div>
+            <div id="run-paths-host" class="env-list"></div>
+          </article>
+
+          <article class="card log-card">
+            <div class="card-header">
+              <div>
+                <h2>Worker Logs</h2>
+                <p class="card-sub" id="run-log-meta">Live tail from run_control (read_logs)</p>
+              </div>
+              <div class="action-row">
+                <label class="checkbox-inline" for="logs-autoscroll">
+                  <input id="logs-autoscroll" type="checkbox" checked>
+                  <span>Auto-scroll</span>
+                </label>
+                <button id="read-logs-btn" type="button" class="btn btn-secondary btn-sm">Fetch Logs</button>
+              </div>
+            </div>
+            <pre id="run-log-viewer" class="log-viewer" tabindex="0">Select a run to view worker output.</pre>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 5: EXPORTS & DEPLOY -->
+      <section id="panel-exports" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-exports" hidden>
+        <div class="split-layout exports-layout">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Trained Adapters &amp; Checkpoints</h2>
+                <p class="card-sub">Discovered across /var/lib/agent-rocko/models/lora &amp; ace_step/custom/lora</p>
+              </div>
+              <button id="refresh-artifacts-btn" type="button" class="btn btn-secondary btn-sm">Scan Adapters</button>
+            </div>
+            <div id="artifacts-list-host" class="list-host"></div>
+          </article>
+
+          <div class="stack-col">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Export &amp; Deployment Actions</h2>
+                  <p class="card-sub">Register ACE-Step music LoRAs, merge SafeTensors, export GGUF LoRA, or run Smoke Eval</p>
+                </div>
+              </div>
+
+              <div class="form-stack">
+                <div class="form-row two-col">
+                  <div class="field">
+                    <label for="exp-run-id">Run ID (optional)</label>
+                    <input id="exp-run-id" type="text" class="mono-input" placeholder="Select adapter or enter run_id">
+                  </div>
+                  <div class="field">
+                    <label for="exp-output-slug">Export / Registry Slug (optional)</label>
+                    <input id="exp-output-slug" type="text" placeholder="my-custom-lora">
+                  </div>
+                </div>
+
+                <div class="form-row two-col">
+                  <div class="field">
+                    <label for="exp-adapter-path">Adapter Path on E: / /var/lib/agent-rocko</label>
+                    <input id="exp-adapter-path" type="text" class="mono-input" placeholder="/var/lib/agent-rocko/models/lora/...">
+                  </div>
+                  <div class="field">
+                    <label for="exp-base-model">Base Model (for Merge / GGUF / Eval)</label>
+                    <input id="exp-base-model" type="text" placeholder="Qwen/Qwen2.5-7B-Instruct">
+                  </div>
+                </div>
+
+                <div class="export-actions-grid">
+                  <button id="exp-btn-acestep" type="button" class="btn btn-violet">Register to ACE-Step</button>
+                  <button id="exp-btn-merge" type="button" class="btn btn-primary">Merge SafeTensors</button>
+                  <button id="exp-btn-gguf" type="button" class="btn btn-emerald">Export GGUF LoRA</button>
+                  <button id="exp-btn-eval" type="button" class="btn btn-secondary">Base vs Adapter Smoke Eval</button>
+                </div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Export Receipt &amp; Deploy Snippet</h2>
+                  <p class="card-sub">Generated paths, reproducible llama-server --lora commands, and eval metrics</p>
+                </div>
+              </div>
+              <div id="export-receipt-host" class="receipt-host"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

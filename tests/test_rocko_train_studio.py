@@ -31,7 +31,7 @@ paths, service, scripts, catalog, vram, export = (
 
 MANIFEST = json.loads((APP / "rocko-app.json").read_text(encoding="utf-8"))
 TOOL_NAMES = [
-    "runtime_status", "catalog_presets", "vram_estimate", "dataset_list", "dataset_register",
+    "runtime_status", "catalog_presets", "gguf_safety_check", "vram_estimate", "dataset_list", "dataset_register",
     "dataset_validate", "dataset_delete", "recipe_list", "recipe_save", "preflight", "run_start",
     "run_list", "run_control", "artifact_export"]
 SCHEMA_KEYS = {"type", "properties", "required", "additionalProperties", "items", "enum",
@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.1.0", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.0", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},
@@ -213,6 +213,32 @@ class CatalogAndVramTests(Base):
         self.fail_code("args.invalid", "vram_estimate", batch_size=0)
         self.fail_code("args.invalid", "vram_estimate", modality="llm", method="whisper_lora_8bit")
         self.assertEqual(main.invoke("nope", {})["error"]["code"], "tool.unknown")
+
+    def test_anyflow_preset_and_recipe_validation(self):
+        catalog_result = self.ok("catalog_presets", modality="diffusion")
+        preset = catalog_result["modalities"][0]["post_training_presets"][0]
+        self.assertEqual((preset["id"], preset["license"], preset["steps"]), ("anyflow_fast_steps", "Apache-2.0", 4))
+        recipe = self.recipe(modality="diffusion", method="diffusers_lora",
+                             method_options={"distillation_preset": "anyflow_fast_steps"})
+        self.assertEqual(recipe["recipe"]["method_options"]["distillation_preset"], "anyflow_fast_steps")
+        self.fail_code("args.invalid", "recipe_save", modality="diffusion", method="diffusers_lora", dataset_id="chat", output_slug="bad", method_options={"distillation_preset": "bad"})
+
+
+    def test_gguf_safety_check_never_evaluates_metadata(self):
+        path = self.root / "safe.gguf"
+        path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(b"general.name")) +
+                         b"general.name" + struct.pack("<I", 8) + struct.pack("<Q", 4) + b"safe")
+        result = self.ok("gguf_safety_check", path=str(path))
+        self.assertTrue(result["valid_gguf"])
+        self.assertEqual(result["status"], "clean")
+        path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(b"tokenizer.chat_template")) +
+                         b"tokenizer.chat_template" + struct.pack("<I", 8) + struct.pack("<Q", 8) + b"{{7*7}}x")
+        result = self.ok("gguf_safety_check", path=str(path))
+        self.assertTrue(result["suspicious"])
+        self.assertIn("chat_template_expression", result["findings"])
+        path.write_bytes(b"NOPE")
+        result = self.ok("gguf_safety_check", path=str(path))
+        self.assertEqual(result["status"], "rejected")
 
 
 class DatasetTests(Base):

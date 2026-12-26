@@ -14,7 +14,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-from . import catalog, datasets, db, export, paths, scripts, vram
+from . import catalog, datasets, db, export, gguf_safety, paths, scripts, vram
 from .paths import ToolError
 
 PACKAGES = {  # reported key -> distribution name
@@ -27,7 +27,7 @@ PACKAGES = {  # reported key -> distribution name
 }
 OPTIONAL = ("trl", "gguf", "chatterbox", "acestep", "coqui_tts", "lion_pytorch", "lycoris")
 ACTIVE = ("queued", "preparing", "running", "paused")
-MAX_OUTPUT = 39_000
+MAX_OUTPUT = 34_000
 _workers: list = []
 
 PROBE = """
@@ -104,6 +104,13 @@ def runtime_status(args: dict) -> dict:
 
 def catalog_presets(args: dict) -> dict:
     return {"modalities": catalog.presets(args.get("modality"))}
+
+
+def gguf_safety_check(args: dict) -> dict:
+    path = paths.safe_path(args["path"], must_exist=True)
+    if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".gguf":
+        raise ToolError("gguf.invalid_path", "path must name a regular .gguf file.")
+    return {"path": str(path), **gguf_safety.scan(path)}
 
 
 def vram_estimate(args: dict) -> dict:
@@ -236,6 +243,9 @@ def _complete(data: dict) -> dict:
     recipe.update({k: data[k] for k in RECIPE_KEYS if k in data})
     recipe.setdefault("name", f"{modality} {method}")
     recipe["output_slug"] = paths.slugify(recipe.get("output_slug") or recipe["name"], "run")
+    preset = recipe.get("method_options", {}).get("distillation_preset")
+    if preset is not None and (modality != "diffusion" or preset != "anyflow_fast_steps"):
+        raise ToolError("recipe.invalid", "distillation_preset must be anyflow_fast_steps on a diffusion recipe.")
     base = paths.check_text(recipe["base_model"])
     if not base or base.startswith(("-", ".")) or ".." in base.split("/"):
         raise ToolError("recipe.invalid", "base_model is not a valid model id or path.")
@@ -565,7 +575,7 @@ def artifact_export(args: dict) -> dict:
 # ---------------------------------------------------------------- dispatch
 
 TOOLS = {f.__name__: f for f in (
-    runtime_status, catalog_presets, vram_estimate, dataset_list, dataset_register, dataset_validate,
+    runtime_status, catalog_presets, gguf_safety_check, vram_estimate, dataset_list, dataset_register, dataset_validate,
     dataset_delete, recipe_list, recipe_save, preflight, run_start, run_list, run_control, artifact_export)}
 
 

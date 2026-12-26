@@ -14,6 +14,7 @@ const ALLOWED_PRECISIONS = new Set(['bf16', 'fp16', 'fp32']);
 const ALLOWED_OPTIMIZERS = new Set(['adamw', 'adamw_8bit', 'lion']);
 const ALLOWED_LR_SCHEDULERS = new Set(['linear', 'cosine', 'constant', 'constant_with_warmup']);
 const ALLOWED_METHOD_OPTION_KEYS = new Set([
+  'distillation_preset',
   'train_vision_projector',
   'trust_remote_code',
   'weight_decompose',
@@ -839,6 +840,7 @@ function normalizeCatalogResponse(resp) {
       description: item.description || base.description,
       methods: backendMethods.length > 0 ? backendMethods : base.methods,
       dataset_formats: backendFormats.length > 0 ? backendFormats : base.dataset_formats,
+      post_training_presets: Array.isArray(item.post_training_presets) ? item.post_training_presets : [],
       default_preset: {
         ...base.default_preset,
         ...backendPreset,
@@ -1041,6 +1043,19 @@ function renderPresetsGrid() {
         ),
         el('p', { className: 'preset-desc', text: mod.description }),
         el('div', { className: 'chip-wrap' }, methodChips),
+        (mod.post_training_presets || []).map((preset) => el('div', { className: 'preset-meta-item' }, [
+          el('span', { className: 'preset-meta-k', text: `${preset.label} · ${preset.license}` }),
+          el('span', { className: 'preset-meta-v', text: preset.description }),
+          el('button', { type: 'button', className: 'btn btn-sm', text: 'Apply to recipe', onClick: () => {
+            loadPresetIntoBuilder(mod);
+            switchTab('builder');
+            const method = $('cfg-method');
+            if (method && Array.from(method.options).some((option) => option.value === 'diffusers_lora')) method.value = 'diffusers_lora';
+            const options = $('cfg-method-options');
+            if (options) options.value = JSON.stringify({ distillation_preset: preset.id }, null, 2);
+            scheduleVramEstimate(60);
+          } }),
+        ])),
         el(
           'div',
           { className: 'preset-meta' },
@@ -3461,6 +3476,14 @@ function wireEvents() {
   });
 
   // Tab 5: Exports
+  $('gguf-check-btn')?.addEventListener('click', async () => {
+    const path = $('gguf-check-path')?.value.trim();
+    const output = $('gguf-check-result');
+    if (!path) { output.textContent = 'Enter a GGUF file path.'; return; }
+    output.textContent = 'Scanning metadata…';
+    try { output.textContent = JSON.stringify(await callTool('gguf_safety_check', { path }), null, 2); }
+    catch (error) { output.textContent = `Scan failed: ${error.message || 'request error'}`; }
+  });
   $('refresh-artifacts-btn')?.addEventListener('click', () => loadArtifacts());
   $('exp-btn-acestep')?.addEventListener('click', () => triggerArtifactExport('register_acestep'));
   $('exp-btn-merge')?.addEventListener('click', () => triggerArtifactExport('merge_safetensors'));

@@ -114,6 +114,9 @@ MODALITIES = {
         ],
         "base_models": ["stabilityai/stable-diffusion-xl-base-1.0", "stabilityai/stable-diffusion-3.5-medium",
                         "black-forest-labs/FLUX.1-dev"],
+        "post_training_presets": [{"id": "anyflow_fast_steps", "label": "AnyFlow fast-step distillation",
+                                   "license": "Apache-2.0", "stage": "diffusion post-training", "steps": 4,
+                                   "description": "Bounded four-step diffusion distillation plan; no install or model fetch."}],
         "target_modules": ["to_q", "to_k", "to_v", "to_out.0"],
         "defaults": {"model_params_b": 3.5, "lora_rank": 16, "lora_alpha": 16, "learning_rate": 1e-4,
                      "batch_size": 1, "grad_accum": 1, "max_seq_len": 1024, "epochs": 10, "precision": "bf16"},
@@ -157,5 +160,6 @@ def presets(modality: str | None = None) -> list[dict]:
             "base_models": spec["base_models"],
             "target_modules": spec["target_modules"],
             "defaults": spec["defaults"],
+            **({"post_training_presets": spec["post_training_presets"]} if "post_training_presets" in spec else {}),
         })
     return out

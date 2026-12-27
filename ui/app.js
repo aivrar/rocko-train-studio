@@ -693,7 +693,10 @@ const bridge = connect(APP_ID, {
   onInit() {
     state.bridgeReady = true;
     updateHeaderPills();
-    bootstrapApp();
+    if (!state.bootstrapped) {
+      state.bootstrapped = true;
+      bootstrapApp();
+    }
   },
   onState() {
     refreshAllData({ silent: true });
@@ -3330,7 +3333,6 @@ async function refreshAllData({ silent = false } = {}) {
 }
 
 async function bootstrapApp() {
-  bridge.requestState();
   await Promise.all([
     loadRuntime({ silent: true }),
     loadCatalog({ silent: true }),

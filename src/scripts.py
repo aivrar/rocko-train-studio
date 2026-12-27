@@ -26,6 +26,8 @@ def emit(kind="metric", **fields):
     fields.update(type=kind, ts=time.time())
     with open(CFG["telemetry_path"], "a", encoding="utf-8") as handle:
         handle.write(json.dumps(fields) + "\n")
+    if kind == "log" and fields.get("message"):
+        log(str(fields["message"]))
 
 
 def log(message):

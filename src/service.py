@@ -513,10 +513,26 @@ def run_control(args: dict) -> dict:
     record = _reconcile(db.require("run", run_id))
     run_dir = paths.runs_dir() / record["run_id"]
     if action == "read_logs":
-        logs: deque = deque(maxlen=args.get("tail", 100))
+        tail = args.get("tail", 100)
+        logs: deque = deque(maxlen=tail)
         try:
             with (run_dir / "worker.log").open(encoding="utf-8", errors="replace") as handle:
                 logs.extend(line.rstrip("\n")[:400] for line in handle)
+        except OSError:
+            pass
+        seen = set(logs)
+        try:
+            with (run_dir / "telemetry.jsonl").open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("type") == "log" and row.get("message"):
+                        msg = str(row["message"]).rstrip("\n")[:400]
+                        if msg and msg not in seen:
+                            logs.append(msg)
+                            seen.add(msg)
         except OSError:
             pass
         return {"run_id": run_id, "status": record["status"], "revision": record["revision"],

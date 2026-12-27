@@ -239,6 +239,17 @@ class CatalogAndVramTests(Base):
         path.write_bytes(b"NOPE")
         result = self.ok("gguf_safety_check", path=str(path))
         self.assertEqual(result["status"], "rejected")
+        # Benign standard Jinja chat template + vocab array must pass clean
+        tpl = b"{% for m in messages %}{{ m.content }}{% endfor %}"
+        buf = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 0, 2))
+        buf += struct.pack("<Q", len(b"tokenizer.chat_template")) + b"tokenizer.chat_template"
+        buf += struct.pack("<IQ", 8, len(tpl)) + tpl
+        buf += struct.pack("<Q", len(b"tokenizer.ggml.tokens")) + b"tokenizer.ggml.tokens"
+        buf += struct.pack("<IIQ", 9, 8, 1) + struct.pack("<Q", 6) + b"{{ok}}"
+        path.write_bytes(bytes(buf))
+        result = self.ok("gguf_safety_check", path=str(path))
+        self.assertTrue(result["valid_gguf"])
+        self.assertEqual(result["status"], "clean")
 
 
 class DatasetTests(Base):
@@ -356,6 +367,12 @@ class RunTests(Base):
         self.assertIn("train_loss", done)
         self.assertTrue(logs["telemetry"])
         self.assertTrue(any("SYNTHETIC" in line for line in logs["logs"]))
+        # Verify telemetry.jsonl type=="log" lines surface even if worker.log is empty
+        (script.parent / "worker.log").write_text("", encoding="utf-8")
+        with (script.parent / "telemetry.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "log", "message": "starting live training", "ts": 1.0}) + "\n")
+        logs_from_telem = self.ok("run_control", run_id=started["run_id"], action="read_logs")
+        self.assertIn("starting live training", logs_from_telem["logs"])
         self.assertFalse(Path(done["output_dir"]).exists(), "a dry run must not create an adapter")
         self.fail_code("apps.revision_conflict", "run_control", run_id=started["run_id"], action="delete",
                        expected_revision=1)

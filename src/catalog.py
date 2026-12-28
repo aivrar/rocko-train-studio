@@ -1,4 +1,4 @@
-"""Modality, method and dataset-format matrix (RTX 3090 24 GB defaults)."""
+"""Modality, method and dataset-format matrix with hardware-agnostic defaults."""
 from __future__ import annotations
 
 JSONL_CHAT = ["chatml_jsonl", "sharegpt_jsonl", "alpaca_jsonl", "plain_text"]
@@ -42,7 +42,15 @@ MODALITIES = {
             _m("orpo", "ORPO", "Odds Ratio Preference Optimization.", ["preference_jsonl"], LM_PACKAGES),
             _m("grpo", "GRPO", "Group relative policy optimization with built-in verifiers.", ["grpo_jsonl"], LM_PACKAGES),
         ],
-        "base_models": ["Qwen/Qwen2.5-7B-Instruct", "meta-llama/Llama-3.1-8B-Instruct", "mistralai/Mistral-7B-Instruct-v0.3"],
+        "base_models": [
+            "Qwen/Qwen3-8B",
+            "Qwen/Qwen3-14B",
+            "meta-llama/Llama-4-Scout",
+            "google/gemma-3-12b-it",
+            "Qwen/Qwen2.5-7B-Instruct",
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "mistralai/Mistral-7B-Instruct-v0.3",
+        ],
         "target_modules": LM_TARGETS,
         "defaults": {"model_params_b": 8.0, "lora_rank": 16, "lora_alpha": 32, "learning_rate": 2e-4,
                      "batch_size": 2, "grad_accum": 4, "max_seq_len": 2048, "epochs": 3, "precision": "bf16"},
@@ -54,8 +62,12 @@ MODALITIES = {
             _m("lora", "LoRA", "bf16 LoRA.", ["vlm_jsonl"], LM_PACKAGES + ["pillow"]),
             _m("dora", "DoRA", "Weight-decomposed LoRA.", ["vlm_jsonl"], LM_PACKAGES + ["pillow"]),
         ],
-        "base_models": ["Qwen/Qwen2.5-VL-7B-Instruct", "meta-llama/Llama-3.2-11B-Vision-Instruct",
-                        "google/gemma-3-12b-it", "mistral-community/pixtral-12b"],
+        "base_models": [
+            "Qwen/Qwen2.5-VL-7B-Instruct",
+            "google/gemma-3-12b-it",
+            "meta-llama/Llama-3.2-11B-Vision-Instruct",
+            "mistral-community/pixtral-12b",
+        ],
         "target_modules": ATTN_TARGETS,
         "defaults": {"model_params_b": 7.0, "lora_rank": 16, "lora_alpha": 32, "learning_rate": 1e-4,
                      "batch_size": 1, "grad_accum": 4, "max_seq_len": 2048, "epochs": 3, "precision": "bf16"},
@@ -83,7 +95,11 @@ MODALITIES = {
             _m("tts_lora_generic", "LM-backbone TTS LoRA", "Orpheus (SNAC) or rows with precomputed audio_codes.",
                ["audio_transcript_jsonl", "ljspeech"], LM_PACKAGES),
         ],
-        "base_models": ["ResembleAI/chatterbox", "canopylabs/orpheus-3b-0.1-ft"],
+        "base_models": [
+            "ResembleAI/chatterbox",
+            "hexgrad/Kokoro-82M",
+            "canopylabs/orpheus-3b-0.1-ft",
+        ],
         "target_modules": ATTN_TARGETS,
         "defaults": {"model_params_b": 0.6, "lora_rank": 32, "lora_alpha": 64, "learning_rate": 5e-5,
                      "batch_size": 2, "grad_accum": 4, "max_seq_len": 1024, "epochs": 10, "precision": "bf16"},
@@ -96,24 +112,36 @@ MODALITIES = {
             _m("whisper_lora_bf16", "Whisper LoRA bf16", "Full precision base with LoRA.", ["audio_transcript_jsonl"],
                LM_PACKAGES + ["librosa"]),
         ],
-        "base_models": ["openai/whisper-large-v3", "openai/whisper-medium", "openai/whisper-small"],
+        "base_models": [
+            "openai/whisper-large-v3-turbo",
+            "openai/whisper-large-v3",
+            "openai/whisper-medium",
+            "openai/whisper-small",
+        ],
         "target_modules": ["q_proj", "v_proj"],
         "defaults": {"model_params_b": 1.55, "lora_rank": 32, "lora_alpha": 64, "learning_rate": 1e-3,
                      "batch_size": 8, "grad_accum": 1, "max_seq_len": 448, "epochs": 5, "precision": "bf16"},
     },
     "diffusion": {
-        "label": "Image Diffusion LoRA",
+        "label": "Image & Video Diffusion LoRA",
         "methods": [
             _m(mid, label, desc, ["image_caption_folder"], ["torch", "diffusers", "transformers", "peft", "pillow"] + extra)
             for mid, label, desc, extra in (
-                ("diffusers_lora", "Diffusers LoRA", "SDXL, SD3.5 and Flux.", []),
+                ("diffusers_lora", "Diffusers LoRA", "FLUX.2, Qwen-Image, Wan 2.2, LTX-Video, FLUX.1, SD3.5 and SDXL.", []),
                 ("lycoris_loha", "LyCORIS LoHa", "Hadamard product adapter.", ["lycoris"]),
                 ("lycoris_lokr", "LyCORIS LoKr", "Kronecker adapter.", ["lycoris"]),
                 ("dreambooth_lora", "DreamBooth LoRA", "Subject training with a trigger word.", []),
             )
         ],
-        "base_models": ["stabilityai/stable-diffusion-xl-base-1.0", "stabilityai/stable-diffusion-3.5-medium",
-                        "black-forest-labs/FLUX.1-dev"],
+        "base_models": [
+            "black-forest-labs/FLUX.2-dev",
+            "Qwen/Qwen-Image",
+            "Wan-AI/Wan2.2-T2V-14B",
+            "Lightricks/LTX-Video",
+            "black-forest-labs/FLUX.1-dev",
+            "stabilityai/stable-diffusion-3.5-medium",
+            "stabilityai/stable-diffusion-xl-base-1.0",
+        ],
         "post_training_presets": [{"id": "anyflow_fast_steps", "label": "AnyFlow fast-step distillation",
                                    "license": "Apache-2.0", "stage": "diffusion post-training", "steps": 4,
                                    "description": "Bounded four-step diffusion distillation plan; no install or model fetch."}],
@@ -130,7 +158,12 @@ MODALITIES = {
             _m("sequence_cls_lora", "Classifier LoRA", "Intent routing, moderation, tagging.",
                ["classification_jsonl"], LM_PACKAGES),
         ],
-        "base_models": ["BAAI/bge-base-en-v1.5", "BAAI/bge-reranker-base", "answerdotai/ModernBERT-base"],
+        "base_models": [
+            "Qwen/Qwen3-Embedding-0.6B",
+            "BAAI/bge-base-en-v1.5",
+            "BAAI/bge-reranker-base",
+            "answerdotai/ModernBERT-base",
+        ],
         "target_modules": [],
         "defaults": {"model_params_b": 0.3, "lora_rank": 16, "lora_alpha": 32, "learning_rate": 1e-4,
                      "batch_size": 16, "grad_accum": 1, "max_seq_len": 512, "epochs": 3, "precision": "bf16"},

@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.1", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.2", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},
@@ -222,6 +222,39 @@ class CatalogAndVramTests(Base):
                              method_options={"distillation_preset": "anyflow_fast_steps"})
         self.assertEqual(recipe["recipe"]["method_options"]["distillation_preset"], "anyflow_fast_steps")
         self.fail_code("args.invalid", "recipe_save", modality="diffusion", method="diffusers_lora", dataset_id="chat", output_slug="bad", method_options={"distillation_preset": "bad"})
+
+    def test_modern_catalog_models_and_hardware_agnostic_defaults(self):
+        mods = {m["id"]: m for m in self.ok("catalog_presets")["modalities"]}
+        llm_models = set(mods["llm"]["base_models"])
+        self.assertTrue({
+            "Qwen/Qwen3-8B", "Qwen/Qwen3-14B", "meta-llama/Llama-4-Scout",
+            "google/gemma-3-12b-it", "Qwen/Qwen2.5-7B-Instruct",
+        }.issubset(llm_models))
+        llm_methods = {m["id"] for m in mods["llm"]["methods"]}
+        self.assertTrue({"grpo", "orpo", "dpo", "dora", "lora_plus", "qlora_4bit", "full_sft"}.issubset(llm_methods))
+
+        vlm_models = set(mods["vlm"]["base_models"])
+        self.assertTrue({
+            "Qwen/Qwen2.5-VL-7B-Instruct", "google/gemma-3-12b-it", "meta-llama/Llama-3.2-11B-Vision-Instruct",
+        }.issubset(vlm_models))
+
+        diff_models = set(mods["diffusion"]["base_models"])
+        self.assertTrue({
+            "black-forest-labs/FLUX.2-dev", "Qwen/Qwen-Image", "Wan-AI/Wan2.2-T2V-14B",
+            "Lightricks/LTX-Video", "black-forest-labs/FLUX.1-dev", "stabilityai/stable-diffusion-3.5-medium",
+        }.issubset(diff_models))
+        diff_methods = {m["id"] for m in mods["diffusion"]["methods"]}
+        self.assertTrue({"lycoris_lokr", "lycoris_loha"}.issubset(diff_methods))
+        self.assertIn("anyflow_fast_steps", {p["id"] for p in mods["diffusion"]["post_training_presets"]})
+
+        self.assertIn("acestep-v15-turbo", mods["audio_music"]["base_models"])
+        self.assertTrue({
+            "ResembleAI/chatterbox", "hexgrad/Kokoro-82M", "canopylabs/orpheus-3b-0.1-ft",
+        }.issubset(set(mods["tts_voice"]["base_models"])))
+        self.assertIn("openai/whisper-large-v3-turbo", mods["asr_whisper"]["base_models"])
+
+        for rel in ("src/catalog.py", "ui/index.html", "ui/app.js"):
+            self.assertNotIn("3090", (APP / rel).read_text(encoding="utf-8"))
 
 
     def test_gguf_safety_check_never_evaluates_metadata(self):

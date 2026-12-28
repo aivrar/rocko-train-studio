@@ -46,14 +46,23 @@ const FALLBACK_CATALOG = [
     label: 'LLM — Large Language Models',
     category: 'text_vision',
     badge: 'Text / Reasoning',
-    description: 'QLoRA 4-bit, DoRA, LoRA+, Full SFT, CPT, DPO, ORPO, and GRPO reasoning fine-tuning.',
+    description: 'Qwen3, Llama 4, Gemma 3 & Qwen2.5 — QLoRA 4-bit, DoRA, LoRA+, Full SFT, CPT, DPO, ORPO & GRPO.',
     methods: ['qlora_4bit', 'lora', 'dora', 'lora_plus', 'full_sft', 'cpt', 'dpo', 'orpo', 'grpo'],
     dataset_formats: ['chatml_jsonl', 'sharegpt_jsonl', 'alpaca_jsonl', 'plain_text', 'preference_jsonl', 'grpo_jsonl'],
+    base_models: [
+      'Qwen/Qwen3-8B',
+      'Qwen/Qwen3-14B',
+      'meta-llama/Llama-4-Scout',
+      'google/gemma-3-12b-it',
+      'Qwen/Qwen2.5-7B-Instruct',
+      'meta-llama/Llama-3.1-8B-Instruct',
+      'mistralai/Mistral-7B-Instruct-v0.3',
+    ],
     default_preset: {
       modality: 'llm',
       method: 'qlora_4bit',
-      base_model: 'Qwen/Qwen2.5-7B-Instruct',
-      output_slug: 'qwen25-7b-qlora',
+      base_model: 'Qwen/Qwen3-8B',
+      output_slug: 'qwen3-8b-qlora',
       lora_rank: 16,
       lora_alpha: 32,
       lora_dropout: 0.05,
@@ -80,9 +89,15 @@ const FALLBACK_CATALOG = [
     label: 'VLM — Vision-Language Models',
     category: 'text_vision',
     badge: 'Multimodal',
-    description: 'Fine-tune Qwen2.5-VL, Llama-3.2-Vision, Gemma-3 Vision, and Pixtral with vision projector control.',
+    description: 'Fine-tune Qwen2.5-VL, Gemma-3 Vision, Llama-3.2-Vision, and Pixtral with vision projector control.',
     methods: ['qlora_4bit', 'lora', 'dora'],
     dataset_formats: ['vlm_jsonl'],
+    base_models: [
+      'Qwen/Qwen2.5-VL-7B-Instruct',
+      'google/gemma-3-12b-it',
+      'meta-llama/Llama-3.2-11B-Vision-Instruct',
+      'mistral-community/pixtral-12b',
+    ],
     default_preset: {
       modality: 'vlm',
       method: 'qlora_4bit',
@@ -117,6 +132,7 @@ const FALLBACK_CATALOG = [
     description: 'Native ACE-Step 1.5 PEFT LoRA & LyCORIS LoKr adapters auto-registerable for ace_step_lora_attach.',
     methods: ['acestep_peft_lora', 'acestep_lycoris_lokr'],
     dataset_formats: ['acestep_folder'],
+    base_models: ['acestep-v15-turbo', 'acestep-v15-base'],
     default_preset: {
       modality: 'audio_music',
       method: 'acestep_peft_lora',
@@ -148,9 +164,10 @@ const FALLBACK_CATALOG = [
     label: 'Voice & TTS Fine-Tuning',
     category: 'audio_voice',
     badge: 'Speech Synth',
-    description: 'Chatterbox T3 LoRA, Coqui TTS Trainer, and Orpheus / LM-backbone voice adapters.',
+    description: 'Chatterbox T3 LoRA, Kokoro-82M, Coqui TTS Trainer, and Orpheus / LM-backbone voice adapters.',
     methods: ['chatterbox_lora', 'coqui_tts_finetune', 'tts_lora_generic'],
     dataset_formats: ['audio_transcript_jsonl', 'ljspeech'],
+    base_models: ['ResembleAI/chatterbox', 'hexgrad/Kokoro-82M', 'canopylabs/orpheus-3b-0.1-ft'],
     default_preset: {
       modality: 'tts_voice',
       method: 'chatterbox_lora',
@@ -185,11 +202,17 @@ const FALLBACK_CATALOG = [
     description: 'WhisperForConditionalGeneration + PEFT Seq2SeqTrainer with 8-bit/bf16 modes and WER eval.',
     methods: ['whisper_lora_8bit', 'whisper_lora_bf16'],
     dataset_formats: ['audio_transcript_jsonl'],
+    base_models: [
+      'openai/whisper-large-v3-turbo',
+      'openai/whisper-large-v3',
+      'openai/whisper-medium',
+      'openai/whisper-small',
+    ],
     default_preset: {
       modality: 'asr_whisper',
       method: 'whisper_lora_8bit',
-      base_model: 'openai/whisper-large-v3',
-      output_slug: 'whisper-v3-lora',
+      base_model: 'openai/whisper-large-v3-turbo',
+      output_slug: 'whisper-v3-turbo-lora',
       lora_rank: 32,
       lora_alpha: 64,
       lora_dropout: 0.05,
@@ -213,17 +236,26 @@ const FALLBACK_CATALOG = [
   },
   {
     modality: 'diffusion',
-    label: 'Image Diffusion LoRA',
+    label: 'Image & Video Diffusion LoRA',
     category: 'media_rag',
     badge: 'Diffusers / LyCORIS',
-    description: 'SDXL, SD3.5, and Flux.1 LoRA / LoHa / LoKr / DreamBooth SafeTensors adapters.',
+    description: 'FLUX.2, Qwen-Image, Wan 2.2, LTX-Video, FLUX.1, SD3.5 & SDXL — LoRA, LyCORIS LoHa/LoKr & AnyFlow fast-step distillation.',
     methods: ['diffusers_lora', 'lycoris_loha', 'lycoris_lokr', 'dreambooth_lora'],
     dataset_formats: ['image_caption_folder'],
+    base_models: [
+      'black-forest-labs/FLUX.2-dev',
+      'Qwen/Qwen-Image',
+      'Wan-AI/Wan2.2-T2V-14B',
+      'Lightricks/LTX-Video',
+      'black-forest-labs/FLUX.1-dev',
+      'stabilityai/stable-diffusion-3.5-medium',
+      'stabilityai/stable-diffusion-xl-base-1.0',
+    ],
     default_preset: {
       modality: 'diffusion',
       method: 'diffusers_lora',
-      base_model: 'stabilityai/stable-diffusion-xl-base-1.0',
-      output_slug: 'sdxl-style-lora',
+      base_model: 'black-forest-labs/FLUX.2-dev',
+      output_slug: 'flux2-dev-lora',
       lora_rank: 16,
       lora_alpha: 16,
       lora_dropout: 0.0,
@@ -253,11 +285,17 @@ const FALLBACK_CATALOG = [
     description: 'Contrastive InfoNCE embedding LoRA, cross-encoder rerankers, and sequence classification.',
     methods: ['embedding_contrastive_lora', 'reranker_lora', 'sequence_cls_lora'],
     dataset_formats: ['pairs_jsonl', 'classification_jsonl'],
+    base_models: [
+      'Qwen/Qwen3-Embedding-0.6B',
+      'BAAI/bge-base-en-v1.5',
+      'BAAI/bge-reranker-base',
+      'answerdotai/ModernBERT-base',
+    ],
     default_preset: {
       modality: 'embedding_cls',
       method: 'embedding_contrastive_lora',
-      base_model: 'BAAI/bge-base-en-v1.5',
-      output_slug: 'bge-rag-contrastive-lora',
+      base_model: 'Qwen/Qwen3-Embedding-0.6B',
+      output_slug: 'qwen3-embed-contrastive-lora',
       lora_rank: 16,
       lora_alpha: 32,
       lora_dropout: 0.05,
@@ -549,8 +587,16 @@ function inferModelParamsB(modelName, fallback = 7.0) {
     const parsed = Number(m[1]);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
+  const mM = text.match(/(\d+(?:\.\d+)?)\s*[mM]\b/);
+  if (mM) {
+    const parsedM = Number(mM[1]) / 1000;
+    if (Number.isFinite(parsedM) && parsedM > 0) return parsedM;
+  }
   if (/whisper-large/i.test(text)) return 0.8;
   if (/bge-large/i.test(text)) return 0.34;
+  if (/qwen-image/i.test(text)) return 20.0;
+  if (/ltx-video/i.test(text)) return 2.0;
+  if (/llama-4-scout/i.test(text)) return 17.0;
   if (/flux/i.test(text)) return 12.0;
   if (/sdxl/i.test(text)) return 3.5;
   return fallback;
@@ -833,9 +879,15 @@ function normalizeCatalogResponse(resp) {
       : Array.isArray(item.target_modules)
         ? item.target_modules
         : base.default_preset.target_modules;
+    const mergedBaseModels =
+      Array.isArray(item.base_models) && item.base_models.length > 0
+        ? item.base_models
+        : Array.isArray(base.base_models)
+          ? base.base_models
+          : [];
     const mergedBaseModel =
       backendPreset.base_model ||
-      (Array.isArray(item.base_models) && item.base_models.length > 0 ? item.base_models[0] : base.default_preset.base_model);
+      (mergedBaseModels.length > 0 ? mergedBaseModels[0] : base.default_preset.base_model);
 
     merged.push({
       ...base,
@@ -843,6 +895,7 @@ function normalizeCatalogResponse(resp) {
       description: item.description || base.description,
       methods: backendMethods.length > 0 ? backendMethods : base.methods,
       dataset_formats: backendFormats.length > 0 ? backendFormats : base.dataset_formats,
+      base_models: mergedBaseModels,
       post_training_presets: Array.isArray(item.post_training_presets) ? item.post_training_presets : [],
       default_preset: {
         ...base.default_preset,
@@ -888,7 +941,7 @@ function renderRuntimeSection() {
         { className: 'kpi-tile' },
         el('div', { className: 'kpi-label', text: 'GPU VRAM' }),
         el('div', { className: 'kpi-value tabular', text: vramVal !== null ? `${vramVal.toFixed(1)} GB` : '—' }),
-        el('div', { className: 'kpi-sub', text: vramVal !== null && vramVal >= 24 ? 'RTX 3090+ class' : 'Adapter training' })
+        el('div', { className: 'kpi-sub', text: vramVal !== null && vramVal >= 24 ? 'High-VRAM 24 GB+ class' : 'Adapter training' })
       ),
       el(
         'div',
@@ -1035,6 +1088,30 @@ function renderPresetsGrid() {
             ? 'pill pill-blue'
             : 'pill pill-emerald';
 
+      const modelList = Array.isArray(mod.base_models) ? mod.base_models : [];
+      const modelChips = modelList.slice(0, 5).map((bm) =>
+        el('button', {
+          type: 'button',
+          className: 'chip',
+          text: bm.includes('/') ? bm.split('/').slice(-1)[0] : bm,
+          title: `Load ${bm} in Builder`,
+          onClick: () =>
+            loadPresetIntoBuilder({
+              ...mod,
+              default_preset: {
+                ...p,
+                base_model: bm,
+                model_params_b: inferModelParamsB(bm, p.model_params_b),
+              },
+            }),
+        })
+      );
+      if (modelList.length > 5) {
+        modelChips.push(
+          el('span', { className: 'chip', text: `+${modelList.length - 5} models`, title: modelList.join(', ') })
+        );
+      }
+
       return el(
         'article',
         { className: 'preset-card' },
@@ -1046,6 +1123,7 @@ function renderPresetsGrid() {
         ),
         el('p', { className: 'preset-desc', text: mod.description }),
         el('div', { className: 'chip-wrap' }, methodChips),
+        modelChips.length > 0 ? el('div', { className: 'chip-wrap' }, modelChips) : null,
         (mod.post_training_presets || []).map((preset) => el('div', { className: 'preset-meta-item' }, [
           el('span', { className: 'preset-meta-k', text: `${preset.label} · ${preset.license}` }),
           el('span', { className: 'preset-meta-v', text: preset.description }),
@@ -1698,6 +1776,14 @@ function syncBuilderMethodsForModality(preferredMethod = null) {
     methods.map((m) => el('option', { value: m, text: m }))
   );
   methodSel.value = methods.includes(prev) ? prev : methods[0];
+  const modelListEl = $('cfg-base-model-list');
+  if (modelListEl) {
+    const models = Array.isArray(mod?.base_models) ? mod.base_models : [];
+    setChildren(
+      modelListEl,
+      models.map((bm) => el('option', { value: bm }))
+    );
+  }
   renderMethodQuickOptions();
 }
 
@@ -1731,7 +1817,8 @@ function renderMethodQuickOptions() {
   } else if (mod === 'asr_whisper') {
     presets.push({ label: 'English Transcribe', obj: { language: 'en', task: 'transcribe' } });
   } else if (mod === 'diffusion') {
-    presets.push({ label: '1024px Flux/SDXL', obj: { resolution: 1024 } });
+    presets.push({ label: '1024px FLUX.2 / Diffusion', obj: { resolution: 1024 } });
+    presets.push({ label: 'AnyFlow 4-Step Distill', obj: { resolution: 1024, distillation_preset: 'anyflow_fast_steps' } });
   } else if (mod === 'embedding_cls') {
     presets.push({ label: 'InfoNCE temp 0.05', obj: { loss_type: 'infonce', temperature: 0.05 } });
   }

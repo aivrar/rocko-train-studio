@@ -30,7 +30,7 @@ Probe the shared ML Python, packages, GPU/VRAM and cache folders. Installs nothi
 
 ### catalog_presets
 
-Modalities, methods, dataset formats and 24 GB defaults.
+Modalities, methods, dataset formats and hardware-agnostic defaults.
 
 `{modality?:llm|vlm|audio_music|tts_voice|asr_whisper|diffusion|embedding_cls}`
 

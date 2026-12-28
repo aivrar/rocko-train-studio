@@ -750,6 +750,16 @@ body {
   color: var(--text-secondary);
 }
 
+button.chip {
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+button.chip:hover {
+  border-color: var(--accent-blue, #3b82f6);
+  color: var(--text-primary);
+}
+
 .preset-meta {
   display: grid;
   grid-template-columns: 1fr 1fr;

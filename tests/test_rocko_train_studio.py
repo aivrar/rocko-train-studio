@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.0", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.1", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},

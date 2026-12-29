@@ -38,6 +38,15 @@ def emit(config: dict, kind: str = "metric", **fields) -> None:
         handle.write(json.dumps(fields) + "\n")
 
 
+def _wait_if_paused_or_cancelled(run_dir: Path) -> None:
+    while (run_dir / "pause.flag").exists():
+        if (run_dir / "cancel.flag").exists():
+            raise SystemExit(143)
+        time.sleep(0.05)
+    if (run_dir / "cancel.flag").exists():
+        raise SystemExit(143)
+
+
 def dry_run(run_dir: Path, config: dict, package: str) -> None:
     datasets = importlib.import_module(package + ".datasets")
     script = (run_dir / "train_script.py").read_text(encoding="utf-8")
@@ -52,12 +61,16 @@ def dry_run(run_dir: Path, config: dict, package: str) -> None:
     delay = float(os.environ.get("ROCKO_TRAIN_DRY_DELAY", "0.1"))
     lr = config["recipe"]["learning_rate"]
     for index in range(1, steps + 1):
+        _wait_if_paused_or_cancelled(run_dir)
         step = max(1, round(total * index / steps))
         loss = 0.4 + 2.0 * math.exp(-4 * index / steps)
         emit(config, step=step, total_steps=total, train_loss=round(loss, 4), eval_loss=round(loss * 1.08, 4),
              learning_rate=lr * (1 - (index - 1) / steps), vram_gb=config["vram_total_gb"], synthetic=True)
         print(f"step {step}/{total} loss {loss:.4f} (synthetic)", flush=True)
-        time.sleep(delay)
+        end_sleep = time.monotonic() + delay
+        while time.monotonic() < end_sleep:
+            _wait_if_paused_or_cancelled(run_dir)
+            time.sleep(min(0.05, max(0.0, end_sleep - time.monotonic())))
 
 
 def main(run_dir: Path) -> int:
@@ -66,9 +79,12 @@ def main(run_dir: Path) -> int:
     paths = importlib.import_module(package + ".paths")
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     run_id = config["run_id"]
+    if (run_dir / "cancel.flag").exists():
+        return 143
     if not db.transition("run", run_id, ("queued",), {"status": "preparing"}):
         return 0
     child = None
+    trainer_pid_file = run_dir / "trainer.pid"
 
     def stop(*_):
         if child and child.poll() is None:
@@ -80,21 +96,41 @@ def main(run_dir: Path) -> int:
         sys.exit(143)
 
     signal.signal(signal.SIGTERM, stop)
+    if hasattr(signal, "SIGINT"):
+        signal.signal(signal.SIGINT, stop)
     error = ""
     try:
         db.transition("run", run_id, ("preparing",), {"status": "running"})
         if config["mode"] == "dry_run":
             dry_run(run_dir, config, package)
         else:
+            popen_kw: dict = {"cwd": run_dir, "env": paths.worker_env(), "stdin": subprocess.DEVNULL}
+            if os.name == "nt":
+                popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             child = subprocess.Popen(
                 [config["python"], str(run_dir / "train_script.py"), str(run_dir / "config.json")],
-                cwd=run_dir, env=paths.worker_env(), stdin=subprocess.DEVNULL)
+                **popen_kw,
+            )
+            trainer_pid_file.write_text(str(child.pid), encoding="utf-8")
             code = child.wait()
+            if (run_dir / "cancel.flag").exists() or code in (143, -15):
+                return 143
             if code:
                 error = f"trainer exited with code {code}; see the run log"
+    except SystemExit as exc:
+        if exc.code == 143 or (run_dir / "cancel.flag").exists():
+            return 143
+        error = f"SystemExit: {exc}"
     except Exception as exc:  # recorded on the run, not swallowed
         error = f"{type(exc).__name__}: {exc}"
         print(error, flush=True)
+    finally:
+        try:
+            trainer_pid_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if (run_dir / "cancel.flag").exists():
+        return 143
     if error:
         emit(config, "log", message=error)
         db.transition("run", run_id, ACTIVE, {"status": "failed", "error": error[:500]})

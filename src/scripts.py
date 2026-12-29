@@ -6,7 +6,7 @@ Heavy libraries are imported only when the script runs.
 from __future__ import annotations
 
 PREAMBLE = r'''
-import csv, json, math, os, random, signal, sys, time
+import csv, json, math, os, random, re, signal, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +19,117 @@ OUT = Path(CFG["output_dir"])
 DATA = Path(CFG["dataset_path"])
 FMT = CFG["dataset_format"]
 TRUST = bool(OPTS.get("trust_remote_code", False))
+if TRUST and os.environ.get("ROCKO_TRAIN_ALLOW_REMOTE_CODE") != "1":
+    raise SystemExit("refused unapproved trust_remote_code")
 STOP = {"flag": False}
+_C_DRIVE_RE = re.compile(r"^(?:(?://[?.]/)?c:(?:/|$)|/mnt/c(?:/|$)|/cygdrive/c(?:/|$))", re.IGNORECASE)
+_ALLOWED_DRIVES = set(CFG.get("portable_drives") or ["e"]) - {"c"}
+_RAW_ROOTS = list(CFG.get("allowed_roots") or [str(DATA), str(OUT.parent)])
+
+
+def _norm_cmp(p):
+    s = str(p).replace("\\", "/")
+    if len(s) > 1 and not re.match(r"^[A-Za-z]:/$", s):
+        s = s.rstrip("/")
+    return s.lower() if os.name == "nt" else s
+
+
+def _within(p, b):
+    pn, bn = _norm_cmp(p), _norm_cmp(b)
+    if pn == bn:
+        return True
+    return pn.startswith(bn if bn.endswith("/") else bn + "/")
+
+
+def _is_c_drive(s):
+    norm = str(s or "").strip().replace("\\", "/")
+    if not norm:
+        return False
+    if _C_DRIVE_RE.match(norm):
+        return True
+    m = re.match(r"^([A-Za-z]):", norm)
+    return bool(m and m.group(1).lower() == "c")
+
+
+def _has_symlink(target, stop_at=None):
+    cur = Path(target)
+    stop_key = _norm_cmp(stop_at) if stop_at is not None else ""
+    seen = set()
+    while True:
+        key = _norm_cmp(cur)
+        if key in seen:
+            break
+        seen.add(key)
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            return True
+        if stop_key and key == stop_key:
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def safe_path(value, relative_base=None):
+    if not isinstance(value, str):
+        raise SystemExit("refused non-string path")
+    if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
+        raise SystemExit(f"refused path with control chars: {value!r}")
+    slash = value.strip().replace("\\", "/")
+    if not slash or slash.startswith("//") or re.match(r"^/cygdrive/[A-Za-z](/|$)", slash, re.I):
+        raise SystemExit(f"refused path: {value!r}")
+    if ".." in slash.split("/"):
+        raise SystemExit(f"refused traversal path: {value!r}")
+    drv = re.match(r"^([A-Za-z]):(.*)$", slash)
+    is_abs = False
+    if drv:
+        letter, rest = drv.group(1).lower(), drv.group(2)
+        if letter == "c" or letter not in _ALLOWED_DRIVES or not rest.startswith("/"):
+            raise SystemExit(f"refused drive path: {value!r}")
+        slash = f"{letter.upper()}:{rest}" if os.name == "nt" else f"/mnt/{letter}{rest}"
+        is_abs = True
+    else:
+        mnt = re.match(r"^/mnt/([A-Za-z])(/.*|$)$", slash)
+        if mnt:
+            letter, rest = mnt.group(1).lower(), mnt.group(2) or "/"
+            if letter == "c" or letter not in _ALLOWED_DRIVES:
+                raise SystemExit(f"refused mount path: {value!r}")
+            slash = f"{letter.upper()}:{rest}" if os.name == "nt" else f"/mnt/{letter}{mnt.group(2)}"
+            is_abs = True
+        elif slash.startswith("/"):
+            is_abs = True
+    if not is_abs:
+        if relative_base is None:
+            raise SystemExit(f"refused relative path: {value!r}")
+        candidate = Path(relative_base) / slash
+        if _has_symlink(candidate, relative_base):
+            raise SystemExit(f"refused symlink path: {value!r}")
+    else:
+        candidate = Path(os.path.normpath(slash))
+        if _has_symlink(candidate):
+            raise SystemExit(f"refused symlink path: {value!r}")
+    norm = os.path.normpath(str(candidate))
+    if _is_c_drive(norm):
+        raise SystemExit(f"refused C: path: {value!r}")
+    bases = [b for b in _RAW_ROOTS if not _is_c_drive(b)]
+    if not any(_within(norm, b) for b in bases):
+        raise SystemExit(f"refused path outside allowed roots: {value!r}")
+    real = os.path.realpath(norm)
+    if _is_c_drive(real) or not any(_within(real, os.path.realpath(str(b))) for b in bases):
+        raise SystemExit(f"refused symlink escape path: {value!r}")
+    return real
+
+
+def should_stop():
+    return STOP["flag"] or (HERE / "cancel.flag").exists()
+
+
+def wait_if_paused():
+    while (HERE / "pause.flag").exists() and not should_stop():
+        time.sleep(0.1)
 
 
 def emit(kind="metric", **fields):
@@ -61,13 +171,8 @@ def vram_gb():
 
 
 def resolve(ref):
-    ref = str(ref).replace("\\", "/")
-    if ref[1:3] == ":/":
-        if ref[0].lower() != "e":
-            raise SystemExit(f"refused path: {ref}")
-        ref = "/mnt/e" + ref[2:]
     base = DATA if DATA.is_dir() else DATA.parent
-    return str(Path(ref) if ref.startswith("/") else base / ref)
+    return safe_path(ref, relative_base=base)
 
 
 def data_file(pattern="*.jsonl"):
@@ -155,8 +260,11 @@ def telemetry_callback():
             emit(**fields)
 
         def on_step_end(self, args, state, control, **kw):
-            if STOP["flag"]:
-                control.should_save = control.should_training_stop = True
+            wait_if_paused()
+            if should_stop():
+                STOP["flag"] = True
+                control.should_save = False
+                control.should_training_stop = True
 
     return Telemetry()
 
@@ -183,6 +291,8 @@ def fit(trainer):
         found = sorted(OUT.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
         resume = str(found[-1]) if found else None
     trainer.train(resume_from_checkpoint=resume)
+    if should_stop():
+        raise SystemExit(143)
 
 
 def run_loop(params, items, loss_fn, save_fn):
@@ -196,6 +306,10 @@ def run_loop(params, items, loss_fn, save_fn):
     params = [p for g in optimizer.param_groups for p in g["params"]]
     order = []
     for step in range(1, total + 1):
+        wait_if_paused()
+        if should_stop():
+            STOP["flag"] = True
+            raise SystemExit(143)
         running = 0.0
         for _ in range(accum):
             chunk = []
@@ -211,18 +325,25 @@ def run_loop(params, items, loss_fn, save_fn):
         scheduler.step()
         optimizer.zero_grad(set_to_none=True)
         emit(step=step, total_steps=total, train_loss=running, learning_rate=scheduler.get_last_lr()[0], vram_gb=vram_gb())
+        if should_stop():
+            STOP["flag"] = True
+            raise SystemExit(143)
         if step % R["save_steps"] == 0:
             save_fn(OUT / f"checkpoint-{step}")
-        if STOP["flag"]:
-            break
+    if should_stop():
+        raise SystemExit(143)
     save_fn(OUT)
 
 
 def run():
     signal.signal(signal.SIGTERM, lambda *_: STOP.update(flag=True))
+    if hasattr(signal, "SIGINT"):
+        signal.signal(signal.SIGINT, lambda *_: STOP.update(flag=True))
     OUT.mkdir(parents=True, exist_ok=True)
     emit("log", message=f"starting {R['modality']}/{METHOD} on {BASE}")
     main()
+    if should_stop():
+        raise SystemExit(143)
     (OUT / "rocko_training.json").write_text(json.dumps({
         "modality": R["modality"], "method": METHOD, "base_model": BASE, "run_id": CFG["run_id"]}), encoding="utf-8")
     emit("log", message="training finished")
@@ -480,7 +601,8 @@ def preprocess():
     handler_mod = need("acestep.handler")
     builder_mod = need("acestep.training.dataset_builder")
     handler = handler_mod.AceStepHandler()
-    status, ok = handler.initialize_service(project_root=OPTS.get("acestep_project_root") or os.environ["HF_HOME"],
+    project_root = safe_path(OPTS["acestep_project_root"]) if OPTS.get("acestep_project_root") else safe_path(os.environ["HF_HOME"])
+    status, ok = handler.initialize_service(project_root=project_root,
                                             config_path=BASE, device=device())
     if not ok:
         raise SystemExit(f"ACE-Step initialisation failed: {status}")
@@ -502,8 +624,8 @@ def main():
     if not items:
         raise SystemExit("no training tensors were produced")
     torch.cuda.empty_cache()
-    source = OPTS.get("acestep_checkpoint") or BASE
-    model = AutoModel.from_pretrained(source, trust_remote_code=True, torch_dtype=dtype()).to(device())
+    source = safe_path(OPTS["acestep_checkpoint"]) if OPTS.get("acestep_checkpoint") else BASE
+    model = AutoModel.from_pretrained(source, trust_remote_code=TRUST, torch_dtype=dtype()).to(device())
     model.requires_grad_(False)
     decoder = model.decoder
     if METHOD == "acestep_peft_lora":
@@ -609,13 +731,16 @@ def coqui(items):
     model = Vits.init_from_config(config)
 
     def on_step(tr):
+        wait_if_paused()
+        if should_stop():
+            raise SystemExit(143)
         losses = getattr(tr, "keep_avg_train", None)
         values = {k: v for k, v in (losses.avg_values if losses else {}).items() if "loss" in k}
         emit(step=tr.total_steps_done, total_steps=R["max_steps"] or len(tr.train_loader) * R["epochs"],
              train_loss=float(next(iter(values.values()), 0.0)), learning_rate=R["learning_rate"], vram_gb=vram_gb())
-        if STOP["flag"] or (R["max_steps"] and tr.total_steps_done >= R["max_steps"]):
+        if R["max_steps"] and tr.total_steps_done >= R["max_steps"]:
             tr.save_checkpoint()
-            raise SystemExit(0 if not STOP["flag"] else 143)
+            raise SystemExit(0)
 
     restore = BASE if os.path.isfile(BASE) else ""
     args = trainer_mod.TrainerArgs(restore_path=restore)
@@ -751,10 +876,13 @@ def main():
     pipe = diffusers.DiffusionPipeline.from_pretrained(BASE, torch_dtype=dtype())
     kind = type(pipe).__name__
     family = next((f for f, names in (("sdxl", ("StableDiffusionXLPipeline",)), ("sd3", ("StableDiffusion3Pipeline",)),
-                                      ("flux", ("FluxPipeline",))) if kind in names), None)
+                                      ("flux", ("FluxPipeline", "Flux2Pipeline"))) if kind in names), None)
     if family is None:
-        raise SystemExit(f"unsupported pipeline {kind}: this script trains SDXL, SD3.5 and Flux.1 "
-                         "(Wan and Qwen-Image are not supported yet)")
+        raise SystemExit(f"unsupported pipeline {kind}: this script trains SDXL, SD3.5 and FLUX "
+                         "(use Rocko LoRA Studio / ostris/ai-toolkit for Wan 2.2, Qwen-Image and LTX-Video)")
+    anyflow = OPTS.get("distillation_preset") == "anyflow_fast_steps"
+    if anyflow:
+        emit("log", message="anyflow_fast_steps: using 4-step discrete distillation schedule")
     dev = device()
     res = int(OPTS.get("resolution") or 1024)
     res -= res % 64
@@ -833,7 +961,11 @@ def main():
             with torch.autocast("cuda", dtype=dtype(), enabled=dev == "cuda"):
                 if family == "sdxl":
                     sched = pipe.scheduler
-                    t = torch.randint(0, 1000, (1,), device=dev)
+                    if anyflow:
+                        steps_4 = torch.tensor([999, 749, 499, 249], device=dev)
+                        t = steps_4[torch.randint(0, 4, (1,), device=dev)]
+                    else:
+                        t = torch.randint(0, 1000, (1,), device=dev)
                     abar = sched.alphas_cumprod.to(dev)[t].view(-1, 1, 1, 1).to(x0.dtype)
                     xt = abar.sqrt() * x0 + (1 - abar).sqrt() * noise
                     ids = torch.tensor([[res, res, 0, 0, res, res]], device=dev, dtype=x0.dtype)
@@ -842,7 +974,11 @@ def main():
                     v = sched.config.prediction_type == "v_prediction"
                     target = abar.sqrt() * noise - (1 - abar).sqrt() * x0 if v else noise
                 else:
-                    sigma = torch.sigmoid(torch.randn(1, device=dev)).to(x0.dtype)
+                    if anyflow:
+                        sigmas_4 = torch.tensor([1.0, 0.75, 0.5, 0.25], device=dev, dtype=x0.dtype)
+                        sigma = sigmas_4[torch.randint(0, 4, (1,), device=dev)]
+                    else:
+                        sigma = torch.sigmoid(torch.randn(1, device=dev)).to(x0.dtype)
                     s = sigma.view(-1, 1, 1, 1)
                     xt = (1 - s) * x0 + s * noise
                     target = noise - x0

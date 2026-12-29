@@ -1,18 +1,19 @@
-"""The 14 tools, validated against the manifest's input schemas."""
+"""The 15 tools, validated against the manifest's input schemas."""
 from __future__ import annotations
 
+from collections import deque
+import ctypes
 import functools
 import json
 import math
 import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import time
 import uuid
-from collections import deque
-from pathlib import Path
 
 from . import catalog, datasets, db, export, gguf_safety, paths, scripts, vram
 from .paths import ToolError
@@ -22,11 +23,13 @@ PACKAGES = {  # reported key -> distribution name
     "accelerate": "accelerate", "diffusers": "diffusers", "lycoris": "lycoris-lora",
     "lion_pytorch": "lion-pytorch", "coqui_tts_trainer": "coqui-tts-trainer", "coqui_tts": "coqui-tts",
     "whisper": "openai-whisper", "tensorboard": "tensorboard", "trl": "trl", "datasets": "datasets",
-    "gguf": "gguf", "safetensors": "safetensors", "librosa": "librosa", "pillow": "pillow",
+    "gguf": "gguf", "safetensors": "safetensors", "librosa": "librosa", "soundfile": "soundfile",
+    "torchaudio": "torchaudio", "snac": "snac", "pillow": "pillow",
     "chatterbox": "chatterbox-tts", "acestep": "ace-step",
 }
-OPTIONAL = ("trl", "gguf", "chatterbox", "acestep", "coqui_tts", "lion_pytorch", "lycoris")
+OPTIONAL = ("trl", "gguf", "chatterbox", "acestep", "coqui_tts", "lion_pytorch", "lycoris", "snac")
 ACTIVE = ("queued", "preparing", "running", "paused")
+_LORA_STUDIO_ONLY_DIFFUSION = ("wan2.2", "wan2.1", "wan-ai/", "qwen-image", "qwen/qwen-image", "ltx-video")
 MAX_OUTPUT = 34_000
 _workers: list = []
 
@@ -107,6 +110,13 @@ def catalog_presets(args: dict) -> dict:
 
 
 def gguf_safety_check(args: dict) -> dict:
+    raw = paths.check_text(args["path"])
+    if raw and ".." not in raw.replace("\\", "/").split("/"):
+        try:
+            if Path(raw).is_symlink():
+                raise ToolError("gguf.invalid_path", "path must name a regular .gguf file.")
+        except OSError:
+            pass
     path = paths.safe_path(args["path"], must_exist=True)
     if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".gguf":
         raise ToolError("gguf.invalid_path", "path must name a regular .gguf file.")
@@ -151,10 +161,11 @@ def _report(dataset_id: str, record: dict, report: dict) -> dict:
 
 
 def _is_owned(folder: Path) -> bool:
-    return folder.parent == paths.datasets_root() and not folder.is_symlink()
+    return paths._norm_cmp(folder.parent) == paths._norm_cmp(paths.datasets_root()) and not folder.is_symlink()
 
 
 def dataset_register(args: dict) -> dict:
+    paths.require_writable()
     name, modality, fmt = args["name"].strip(), args["modality"], args["format"]
     allowed = {f for m in catalog.MODALITIES[modality]["methods"] for f in m["formats"]}
     if fmt not in allowed:
@@ -171,13 +182,13 @@ def dataset_register(args: dict) -> dict:
         folder = paths.datasets_root() / dataset_id
         if folder.exists() and not (app_created and _is_owned(folder)):
             raise ToolError("dataset.exists", f"{folder} already exists and was not created by this record.")
-        paths.safe_path(str(folder))
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / ("data.txt" if fmt == "plain_text" else "data.jsonl")
+        location = paths.safe_path(str(folder))
+        location.mkdir(parents=True, exist_ok=True)
+        target = location / ("data.txt" if fmt == "plain_text" else "data.jsonl")
         if fmt in ("acestep_folder", "image_caption_folder", "ljspeech"):
             raise ToolError("dataset.bad_format", f"sample_rows cannot create {fmt}; register a folder.")
         target.write_text("".join(r.replace("\n", " ").replace("\r", " ") + "\n" for r in rows), encoding="utf-8")
-        location, app_created = folder, True
+        app_created = True
     else:
         raw = args.get("path") or (existing or {}).get("path")
         if not raw:
@@ -207,16 +218,28 @@ def dataset_validate(args: dict) -> dict:
 
 
 def dataset_delete(args: dict) -> dict:
-    record = db.require("dataset", args["dataset_id"])
+    paths.require_writable()
+    dataset_id = args["dataset_id"]
+    record = db.require("dataset", dataset_id)
     db.check_revision(record, args.get("expected_revision"))
+    dependent_recipes = [r["recipe_id"] for r in db.list_all("recipe") if r.get("dataset_id") == dataset_id]
+    active_runs = [
+        r["run_id"]
+        for r in db.list_all("run")
+        if r.get("status") in ACTIVE and (r.get("dataset_id") == dataset_id or r.get("recipe_id") in dependent_recipes)
+    ]
+    if active_runs:
+        raise ToolError("dataset.in_use", f"Dataset {dataset_id} is used by active run(s): {', '.join(active_runs[:5])}")
+    if dependent_recipes:
+        raise ToolError("dataset.in_use", f"Dataset {dataset_id} is referenced by recipe(s): {', '.join(dependent_recipes[:5])}")
     removed = False
     if args.get("delete_files") and record.get("app_created"):
         folder = Path(record["path"])
         if _is_owned(folder) and folder.name == record["dataset_id"] and folder.is_dir():
             shutil.rmtree(folder)
             removed = True
-    db.delete("dataset", record["dataset_id"])
-    return {"dataset_id": record["dataset_id"], "deleted": True, "files_deleted": removed}
+    db.delete("dataset", dataset_id)
+    return {"dataset_id": dataset_id, "deleted": True, "files_deleted": removed}
 
 
 # ---------------------------------------------------------------- recipes
@@ -227,6 +250,15 @@ RECIPE_KEYS = (
     "grad_accum", "max_seq_len", "precision", "optimizer", "grad_checkpointing", "save_steps", "eval_steps",
     "trigger_word", "model_params_b", "gpu_vram_gb", "method_options",
 )
+
+
+def _validate_model_or_path(raw_value: object, field_name: str) -> str:
+    text = paths.check_text(raw_value)
+    if not text or text.startswith(("-", ".")) or ".." in text.replace("\\", "/").split("/"):
+        raise ToolError("recipe.invalid", f"{field_name} is not a valid model id or path.")
+    if text.startswith(("/", "\\", "~")) or text[1:2] == ":" or "\\" in text or text.count("/") > 1:
+        return str(paths.safe_path(text))
+    return text
 
 
 def _complete(data: dict) -> dict:
@@ -243,15 +275,26 @@ def _complete(data: dict) -> dict:
     recipe.update({k: data[k] for k in RECIPE_KEYS if k in data})
     recipe.setdefault("name", f"{modality} {method}")
     recipe["output_slug"] = paths.slugify(recipe.get("output_slug") or recipe["name"], "run")
-    preset = recipe.get("method_options", {}).get("distillation_preset")
+    opts = dict(recipe.get("method_options") or {})
+    preset = opts.get("distillation_preset")
     if preset is not None and (modality != "diffusion" or preset != "anyflow_fast_steps"):
         raise ToolError("recipe.invalid", "distillation_preset must be anyflow_fast_steps on a diffusion recipe.")
-    base = paths.check_text(recipe["base_model"])
-    if not base or base.startswith(("-", ".")) or ".." in base.split("/"):
-        raise ToolError("recipe.invalid", "base_model is not a valid model id or path.")
-    if base.startswith(("/", "\\")) or base[1:2] == ":":
-        base = str(paths.safe_path(base))
-    recipe["base_model"] = base
+    if opts.get("trust_remote_code") is True and os.environ.get("ROCKO_TRAIN_ALLOW_REMOTE_CODE") != "1":
+        raise ToolError(
+            "recipe.unsafe_remote_code",
+            "trust_remote_code=True is rejected; arbitrary remote model code execution is disabled.",
+        )
+    if "trust_remote_code" in opts:
+        opts["trust_remote_code"] = bool(opts["trust_remote_code"])
+    for opt_path_key in ("acestep_checkpoint", "acestep_project_root"):
+        if opt_path_key in opts:
+            raw_opt = paths.check_text(opts[opt_path_key])
+            if raw_opt:
+                opts[opt_path_key] = str(paths.safe_path(raw_opt))
+            else:
+                opts.pop(opt_path_key, None)
+    recipe["method_options"] = opts
+    recipe["base_model"] = _validate_model_or_path(recipe["base_model"], "base_model")
     return recipe
 
 
@@ -265,6 +308,7 @@ def _recipe_view(record: dict) -> dict:
 
 
 def recipe_save(args: dict) -> dict:
+    paths.require_writable()
     recipe_id = args.get("recipe_id")
     existing = db.require("recipe", recipe_id) if recipe_id else None
     if existing:
@@ -285,7 +329,8 @@ def _output_dir(recipe: dict) -> Path:
 
 def _recipe_from(args: dict) -> dict:
     if args.get("recipe_id"):
-        return _recipe_view(db.require("recipe", args["recipe_id"]))
+        stored = db.require("recipe", args["recipe_id"])
+        return _recipe_view({**stored, **_complete(stored)})
     return _complete(args)
 
 
@@ -299,9 +344,20 @@ def _check(recipe: dict, live: bool) -> dict:
     out = _output_dir(recipe)
     dataset, report = None, None
     try:
-        paths.safe_path(str(out))
+        out = paths.safe_path(str(out))
     except ToolError as exc:
         add("error", exc.code, exc.message)
+
+    if live and recipe["modality"] == "diffusion":
+        base_low = recipe["base_model"].lower()
+        if any(tag in base_low for tag in _LORA_STUDIO_ONLY_DIFFUSION):
+            add(
+                "error",
+                "model.use_lora_studio",
+                f"Live training for {recipe['base_model']} runs in Rocko LoRA Studio (ostris/ai-toolkit); "
+                "use FLUX.1, FLUX.2, SD3.5, or SDXL here, or run dry_run planning.",
+            )
+
     if not recipe.get("dataset_id"):
         add("error", "dataset.missing", "No dataset_id set.")
     else:
@@ -323,13 +379,18 @@ def _check(recipe: dict, live: bool) -> dict:
     probe = out
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
-    free = shutil.disk_usage(probe).free
+    try:
+        free = shutil.disk_usage(probe).free
+    except OSError:
+        free = 0
     if free < 2 * 1024 ** 3:
         add("error" if live else "warning", "disk.low", "Less than 2 GiB free for outputs.")
 
     found = packages()
     needed = list(info["packages"])
     needed += {"adamw_8bit": ["bitsandbytes"], "lion": ["lion_pytorch"]}.get(recipe["optimizer"], [])
+    if recipe["method"] == "tts_lora_generic" and "orpheus" in recipe["base_model"].lower():
+        needed.append("snac")
     missing = sorted({p for p in needed if not found.get(p)})
     if missing:
         add("error" if live else "warning", "packages.missing", "Not installed: " + ", ".join(missing))
@@ -415,16 +476,75 @@ def _run_view(record: dict, history: int = 60) -> dict:
     return view
 
 
+def _win_pid_alive(pid: int, spawned_at: float = 0.0) -> bool:
+    if pid <= 0:
+        return False
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    EPOCH_AS_FILETIME = 116444736000000000
+
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or int(code.value) != STILL_ACTIVE:
+                return False
+            if spawned_at > 0:
+                c_ft, e_ft, k_ft, u_ft = _FILETIME(), _FILETIME(), _FILETIME(), _FILETIME()
+                if kernel32.GetProcessTimes(
+                    handle, ctypes.byref(c_ft), ctypes.byref(e_ft), ctypes.byref(k_ft), ctypes.byref(u_ft)
+                ):
+                    quad = (int(c_ft.dwHighDateTime) << 32) | int(c_ft.dwLowDateTime)
+                    created_unix = (quad - EPOCH_AS_FILETIME) / 10_000_000.0
+                    if created_unix > spawned_at + 15.0:
+                        return False
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def _win_terminate_pid(pid: int) -> None:
+    if pid <= 0:
+        return
+    PROCESS_TERMINATE = 0x0001
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
+        if handle:
+            try:
+                kernel32.TerminateProcess(handle, 143)
+            finally:
+                kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def _pid(run_id: str) -> int | None:
     """PID of the live worker for this run, or None (guards against PID reuse)."""
-    for proc in _workers:
-        proc.poll()
+    _workers[:] = [proc for proc in _workers if proc.poll() is None]
+    run_dir = paths.runs_dir() / run_id
     try:
-        pid = int((paths.runs_dir() / run_id / "worker.pid").read_text())
+        pid = int((run_dir / "worker.pid").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
+    if os.name == "nt":
+        spawned_at = 0.0
+        try:
+            meta = json.loads((run_dir / "worker.json").read_text(encoding="utf-8"))
+            spawned_at = float(meta.get("spawned_at") or 0.0)
+        except (OSError, ValueError, TypeError):
+            pass
+        return pid if _win_pid_alive(pid, spawned_at) else None
     try:
-        if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in ("Z", "X"):
+        if Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0] in ("Z", "X"):
             return None
         command = Path(f"/proc/{pid}/cmdline").read_bytes()
     except (OSError, IndexError):
@@ -437,6 +557,8 @@ def _reconcile(record: dict) -> dict:
     if record["status"] not in ("queued", "preparing", "running") or time.time() - record.get("spawned_at", 0) < 3:
         return record
     if _pid(record["run_id"]) is None:
+        if paths.is_read_only():
+            return {**record, "status": "failed", "error": "worker process exited unexpectedly"}
         changed = db.transition("run", record["run_id"], (record["status"],),
                                 {"status": "failed", "error": "worker process exited unexpectedly"})
         return changed or db.require("run", record["run_id"])
@@ -445,16 +567,34 @@ def _reconcile(record: dict) -> dict:
 
 def _spawn(run_id: str) -> None:
     run_dir = paths.runs_dir() / run_id
+    for flag_name in ("pause.flag", "cancel.flag"):
+        try:
+            (run_dir / flag_name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    popen_kw: dict = {
+        "stdin": subprocess.DEVNULL,
+        "cwd": run_dir,
+        "env": paths.worker_env(),
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kw["start_new_session"] = True
     with (run_dir / "worker.log").open("ab") as log:
         proc = subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve().parent / "worker.py"), str(run_dir)],
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=run_dir,
-            env=paths.worker_env(), start_new_session=True)
-    (run_dir / "worker.pid").write_text(str(proc.pid))
+            stdout=log, stderr=subprocess.STDOUT, **popen_kw)
+    now = time.time()
+    (run_dir / "worker.pid").write_text(str(proc.pid), encoding="utf-8")
+    (run_dir / "worker.json").write_text(
+        json.dumps({"pid": proc.pid, "run_id": run_id, "spawned_at": now}), encoding="utf-8"
+    )
     _workers.append(proc)
 
 
 def run_start(args: dict) -> dict:
+    paths.require_writable()
     mode = args.get("mode", "dry_run")
     recipe = _recipe_from({"recipe_id": args["recipe_id"]})
     check = _check(recipe, mode == "live")
@@ -462,8 +602,13 @@ def run_start(args: dict) -> dict:
         errors = [i["message"] for i in check["issues"] if i["level"] == "error"]
         raise ToolError("preflight.failed", "; ".join(errors)[:900])
     out = check["output_dir"]
-    if mode == "live" and any(r["mode"] == "live" and r["status"] in ACTIVE and r["output_dir"] == out
-                              for r in db.list_all("run")):
+    existing_runs = db.list_all("run")
+    if mode == "live" and any(
+        r.get("output_dir") == out and (
+            (r["mode"] == "live" and r["status"] in ACTIVE) or _pid(r["run_id"]) is not None
+        )
+        for r in existing_runs
+    ):
         raise ToolError("run.output_busy", "Another live run is writing to this output_slug.")
     run_id = f"run_{time.strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
     run_dir = paths.runs_dir() / run_id
@@ -473,15 +618,18 @@ def run_start(args: dict) -> dict:
         "dataset_path": check["_dataset"]["path"], "dataset_format": check["_dataset"]["format"],
         "telemetry_path": str(run_dir / "telemetry.jsonl"), "total_steps": check["_steps"],
         "python": paths.shared_python(), "env": paths.env_vars(), "vram_total_gb": check["vram"]["total_gb"],
+        "allowed_roots": [str(p) for p in paths.allowed_roots()],
+        "portable_drives": sorted(paths.portable_drives()),
         "resume": False,
     }
     (run_dir / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     script = run_dir / "train_script.py"
     script.write_text(scripts.build(recipe["modality"], recipe["method"]), encoding="utf-8")
     db.save("run", run_id, {
-        "run_id": run_id, "recipe_id": recipe["recipe_id"], "name": recipe["name"],
-        "modality": recipe["modality"], "method": recipe["method"], "base_model": recipe["base_model"],
-        "mode": mode, "status": "queued", "script_path": str(script), "output_dir": out,
+        "run_id": run_id, "recipe_id": recipe["recipe_id"], "dataset_id": recipe.get("dataset_id", ""),
+        "name": recipe["name"], "modality": recipe["modality"], "method": recipe["method"],
+        "base_model": recipe["base_model"], "mode": mode, "status": "queued",
+        "script_path": str(script), "output_dir": out,
         "total_steps": check["_steps"], "created_at": time.time(), "spawned_at": time.time(),
     })
     try:
@@ -501,11 +649,65 @@ def run_list(args: dict) -> dict:
 
 
 def _signal(pid: int, *signals: int) -> None:
+    if os.name == "nt":
+        if 9 in signals or getattr(signal, "SIGTERM", 15) in signals:
+            _win_terminate_pid(pid)
+        return
     for sig in signals:
         try:
             os.killpg(pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+
+def _cancel_worker(run_id: str, run_dir: Path, pid: int | None) -> None:
+    try:
+        (run_dir / "cancel.flag").write_text("1", encoding="utf-8")
+        (run_dir / "pause.flag").unlink(missing_ok=True)
+    except OSError:
+        pass
+    if os.name == "nt":
+        try:
+            trainer_pid = int((run_dir / "trainer.pid").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            trainer_pid = 0
+        deadline = time.monotonic() + 0.35
+        while time.monotonic() < deadline and _pid(run_id) is not None:
+            time.sleep(0.03)
+        if trainer_pid:
+            _win_terminate_pid(trainer_pid)
+        if pid:
+            _win_terminate_pid(pid)
+    elif pid:
+        sigs = [signal.SIGTERM]
+        if hasattr(signal, "SIGCONT"):
+            sigs.append(signal.SIGCONT)
+        _signal(pid, *sigs)
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline and _pid(run_id) is not None:
+        time.sleep(0.03)
+    _workers[:] = [proc for proc in _workers if proc.poll() is None]
+
+
+def _revalidate_before_resume(run_dir: Path) -> dict:
+    config_path = run_dir / "config.json"
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ToolError("run.corrupt_config", f"Unable to read run config.json: {exc}") from exc
+    _complete(config.get("recipe") or {})
+    paths.safe_path(config["output_dir"])
+    report = datasets.validate(config["dataset_path"], config["dataset_format"])
+    if not report["valid_count"] or report["invalid_count"]:
+        raise ToolError(
+            "dataset.invalid",
+            f"Dataset failed re-validation before resume ({report['invalid_count']} invalid, "
+            f"{report['valid_count']} valid).",
+        )
+    return config
 
 
 def run_control(args: dict) -> dict:
@@ -537,6 +739,8 @@ def run_control(args: dict) -> dict:
             pass
         return {"run_id": run_id, "status": record["status"], "revision": record["revision"],
                 "logs": list(logs), "telemetry": [_point(p) for p in _telemetry(run_dir, 100)]}
+
+    paths.require_writable()
     db.check_revision(record, args.get("expected_revision"))
     status = record["status"]
     allowed = {"pause": ("running",), "resume": ("paused",), "cancel": ACTIVE,
@@ -544,10 +748,15 @@ def run_control(args: dict) -> dict:
     if status not in allowed:
         raise ToolError("run.bad_state", f"Cannot {action} a run that is {status}.")
     if action == "delete":
-        if args.get("delete_files") and run_dir.parent == paths.runs_dir() and run_dir.is_dir():
+        if args.get("delete_files") and paths._norm_cmp(run_dir.parent) == paths._norm_cmp(paths.runs_dir()) and run_dir.is_dir():
             shutil.rmtree(run_dir, ignore_errors=True)
         db.delete("run", run_id)
         return {"run_id": run_id, "status": status, "deleted": True}
+
+    resumed_config = None
+    if action == "resume":
+        resumed_config = _revalidate_before_resume(run_dir)
+
     target = {"pause": "paused", "resume": "running", "cancel": "cancelled"}[action]
     changes = {"status": target, "spawned_at": time.time()}
     if action == "cancel":
@@ -557,17 +766,29 @@ def run_control(args: dict) -> dict:
         current = db.require("run", run_id)
         raise ToolError(db.CONFLICT, "Run changed while processing the request.", current["revision"])
     pid = _pid(run_id)
-    if action == "pause" and pid:
-        _signal(pid, signal.SIGSTOP)
-    elif action == "cancel" and pid:
-        _signal(pid, signal.SIGTERM, signal.SIGCONT)
+    if action == "pause":
+        try:
+            (run_dir / "pause.flag").write_text("1", encoding="utf-8")
+        except OSError:
+            pass
+        if pid and hasattr(signal, "SIGSTOP"):
+            _signal(pid, signal.SIGSTOP)
+    elif action == "cancel":
+        _cancel_worker(run_id, run_dir, pid)
     elif action == "resume":
+        try:
+            (run_dir / "pause.flag").unlink(missing_ok=True)
+        except OSError:
+            pass
         if pid:
-            _signal(pid, signal.SIGCONT)
+            if hasattr(signal, "SIGCONT"):
+                _signal(pid, signal.SIGCONT)
         else:  # worker is gone: restart from the newest checkpoint
             config_path = run_dir / "config.json"
-            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config = dict(resumed_config or {})
             config["resume"] = True
+            config["allowed_roots"] = [str(p) for p in paths.allowed_roots()]
+            config["portable_drives"] = sorted(paths.portable_drives())
             config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
             updated = db.transition("run", run_id, ("running",), {"status": "queued"})
             _spawn(run_id)
@@ -579,6 +800,7 @@ def artifact_export(args: dict) -> dict:
     if action == "list":
         items = export.list_artifacts()
         return {"action": action, "artifacts": items[:60], "total": len(items)}
+    paths.require_writable()
     if action == "register_acestep":
         result = export.register_acestep(args)
     else:
@@ -655,12 +877,13 @@ def _shrink(result: dict) -> dict:
     return result
 
 
-def invoke(tool: str, arguments: dict) -> dict:
+def invoke(tool: str, arguments: dict, context: dict | None = None) -> dict:
     try:
-        if tool not in TOOLS:
-            raise ToolError("tool.unknown", f"Unknown tool: {tool}")
-        check_schema(arguments, _schemas()[tool])
-        return _shrink({"ok": True, **TOOLS[tool](arguments)})
+        with paths.use_context(context):
+            if tool not in TOOLS:
+                raise ToolError("tool.unknown", f"Unknown tool: {tool}")
+            check_schema(arguments, _schemas()[tool])
+            return _shrink({"ok": True, **TOOLS[tool](arguments)})
     except ToolError as exc:
         error = {"code": exc.code, "message": exc.message[:1000]}
         if exc.current_revision is not None:

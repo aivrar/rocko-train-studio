@@ -20,7 +20,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>Rocko Train Studio</h1>
-            <span class="version-pill">v0.2.1</span>
+            <span class="version-pill">v0.2.3</span>
           </div>
           <p class="brand-subtitle">Full-Spectrum Local Model &amp; Adapter Trainer</p>
         </div>
@@ -454,12 +454,6 @@
       </section>
 
       <!-- TAB 5: EXPORTS & DEPLOY -->
-      <section class="card" aria-labelledby="gguf-safety-title" style="margin:16px">
-        <div class="card-head"><div><h2 id="gguf-safety-title">GGUF Safety Gate</h2><p class="card-sub">Inspect a local GGUF header and metadata without evaluating template text.</p></div></div>
-        <div class="form-row"><label for="gguf-check-path">GGUF file path</label><input id="gguf-check-path" class="input" type="text" maxlength="1000" placeholder="/path/to/model.gguf"><button id="gguf-check-btn" class="btn btn-secondary" type="button">Scan GGUF</button></div>
-        <pre id="gguf-check-result" class="log-viewer" aria-live="polite">No scan yet.</pre>
-      </section>
-
       <section id="panel-exports" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-exports" hidden>
         <div class="split-layout exports-layout">
           <article class="card">
@@ -522,6 +516,23 @@
                 </div>
               </div>
               <div id="export-receipt-host" class="receipt-host"></div>
+            </article>
+
+            <article class="card" aria-labelledby="gguf-safety-title">
+              <div class="card-header">
+                <div>
+                  <h2 id="gguf-safety-title">GGUF Safety Gate</h2>
+                  <p class="card-sub">Inspect a local GGUF header and metadata without evaluating template text</p>
+                </div>
+                <button id="gguf-check-btn" class="btn btn-secondary btn-sm" type="button">Scan GGUF</button>
+              </div>
+              <div class="form-stack">
+                <div class="field">
+                  <label for="gguf-check-path">GGUF File Path on Portable Drive or State Root</label>
+                  <input id="gguf-check-path" class="mono-input" type="text" maxlength="1000" placeholder="/var/lib/agent-rocko/models/lora/exports/model.gguf">
+                </div>
+                <pre id="gguf-check-result" class="log-viewer log-viewer-compact" aria-live="polite">No scan yet.</pre>
+              </div>
             </article>
           </div>
         </div>

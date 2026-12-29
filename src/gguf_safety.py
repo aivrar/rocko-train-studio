@@ -1,5 +1,6 @@
 """Bounded streaming GGUF header and metadata safety inspection; never evaluates templates."""
 from __future__ import annotations
+
 import re
 import struct
 
@@ -7,6 +8,7 @@ MAX_HEADER_BYTES = 128 << 20
 MAX_STRING = 1 << 20
 MAX_METADATA = 100_000
 MAX_ARRAY = 2_000_000
+MAX_COLLECTED_STRINGS = 50_000
 _VOCAB_ARRAY_KEYS = frozenset({"tokenizer.ggml.tokens", "tokenizer.ggml.merges"})
 
 
@@ -63,6 +65,8 @@ def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str,
     if kind == 8:
         val = r.string(decode=collect_strings)
         if collect_strings:
+            if len(entries) >= MAX_COLLECTED_STRINGS:
+                raise InvalidGGUF("metadata string count exceeds limit")
             entries.append((key, val))
         return
     if kind == 9:
@@ -73,6 +77,8 @@ def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str,
             r.skip(count * struct.calcsize("<" + _FIXED[item_type]))
             return
         if item_type == 8:
+            if collect_strings and len(entries) + count > MAX_COLLECTED_STRINGS:
+                raise InvalidGGUF("metadata string count exceeds limit")
             for _ in range(count):
                 val = r.string(decode=collect_strings)
                 if collect_strings:
@@ -87,8 +93,12 @@ def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str,
 
 _TEMPLATE_EXPR = re.compile(r"{{|{%|\$\{", re.I)
 _UNSAFE_CHAT_TEMPLATE = re.compile(
-    r"__(?:class|mro|subclasses|globals|builtins|import|init)__"
-    r"|\b(?:cycler|lipsum|joiner)\s*\.\s*__"
+    r"__(?:class|mro|subclasses|globals|builtins|import|init|subclasses|loader|spec)__"
+    r"|\b(?:cycler|lipsum|joiner|namespace)\s*\.\s*__"
+    r"|_TemplateReference__"
+    r"|\|\s*attr\s*\("
+    r"|(?:\\x5f|\\u005f){2}"
+    r"|\.\s*popen\s*\("
     r"|\{\{\s*\d+\s*[\*\/+-]\s*\d+\s*\}\}"
     r"|<\s*(?:/\s*)?script\b|javascript\s*:",
     re.I,
@@ -123,6 +133,8 @@ def scan(path) -> dict:
                 key = r.string()
                 kind = r.unpack("I")
                 keys.append(key)
+                if len(entries) >= MAX_COLLECTED_STRINGS:
+                    raise InvalidGGUF("metadata string count exceeds limit")
                 entries.append((key, key))
                 _value(r, kind, entries, key, collect_strings=(key not in _VOCAB_ARRAY_KEYS))
     except (InvalidGGUF, struct.error) as exc:

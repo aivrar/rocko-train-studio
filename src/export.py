@@ -1,6 +1,7 @@
 """Adapter listing and export: merge, GGUF, ACE-Step registration, smoke eval."""
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
@@ -36,12 +37,12 @@ if cfg["modality"] == "embedding_cls":
             extra = {"num_labels": 1, "ignore_mismatched_sizes": True}
         else:
             raise SystemExit("merging classifier adapters needs the label count; attach the adapter instead")
-model = getattr(tf, cls).from_pretrained(cfg["base_model"], torch_dtype="auto", **extra)
+model = getattr(tf, cls).from_pretrained(cfg["base_model"], torch_dtype="auto", trust_remote_code=False, **extra)
 merged = PeftModel.from_pretrained(model, cfg["adapter"]).merge_and_unload()
 merged.save_pretrained(cfg["output"], safe_serialization=True)
 for loader in ("AutoProcessor", "AutoTokenizer"):
     try:
-        getattr(tf, loader).from_pretrained(cfg["base_model"]).save_pretrained(cfg["output"])
+        getattr(tf, loader).from_pretrained(cfg["base_model"], trust_remote_code=False).save_pretrained(cfg["output"])
         break
     except (OSError, ValueError):
         pass
@@ -56,8 +57,8 @@ import transformers as tf
 from peft import PeftModel
 
 cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-tok = tf.AutoTokenizer.from_pretrained(cfg["base_model"])
-model = tf.AutoModelForCausalLM.from_pretrained(cfg["base_model"], torch_dtype="auto")
+tok = tf.AutoTokenizer.from_pretrained(cfg["base_model"], trust_remote_code=False)
+model = tf.AutoModelForCausalLM.from_pretrained(cfg["base_model"], torch_dtype="auto", trust_remote_code=False)
 model.to("cuda" if torch.cuda.is_available() else "cpu")
 
 def answer(m):
@@ -131,9 +132,9 @@ def _source(args: dict) -> tuple[Path, str, str]:
 
 def _base(base: str) -> str:
     base = paths.check_text(base)
-    if not base:
+    if not base or base.startswith("-") or ".." in base.replace("\\", "/").split("/"):
         raise ToolError("export.no_base", "base_model is required.")
-    if base.startswith(("/", "\\", ".")) or base[1:2] == ":":
+    if base.startswith(("/", "\\", ".", "~")) or base[1:2] == ":" or "\\" in base or base.count("/") > 1:
         return str(paths.safe_path(base, must_exist=True))
     return base
 
@@ -145,10 +146,57 @@ def _export_dir(args: dict, default: str) -> Path:
     return target
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and int(code.value) == 259
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        if Path(f"/proc/{pid}/stat").is_file():
+            state = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0]
+            if state in ("Z", "X"):
+                return False
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, IndexError, OSError):
+        return False
+    except PermissionError:
+        return True
+
+
 def _spawn(command: list, log: Path) -> None:
+    _CHILDREN[:] = [p for p in _CHILDREN if p.poll() is None]
+    pid_file = log.parent / "export.pid"
+    try:
+        existing = int(pid_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        existing = 0
+    if existing and _pid_alive(existing):
+        raise ToolError("export.busy", f"An export job (PID {existing}) is already running in {log.parent}.")
+    popen_kw: dict = {
+        " stdin": subprocess.DEVNULL,
+        "env": paths.worker_env(),
+        "cwd": log.parent,
+    }
+    popen_kw = {"stdin": subprocess.DEVNULL, "env": paths.worker_env(), "cwd": log.parent}
+    if os.name == "nt":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kw["start_new_session"] = True
     with log.open("ab") as handle:
-        proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                env=paths.worker_env(), cwd=log.parent, start_new_session=True)
+        proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, **popen_kw)
+    pid_file.write_text(str(proc.pid), encoding="utf-8")
     _CHILDREN.append(proc)
 
 
@@ -181,12 +229,30 @@ def merge(args: dict, packages: dict) -> dict:
 
 
 def _converter() -> str | None:
-    candidates = [os.environ.get("ROCKO_LLAMA_CPP_DIR"), paths.root() / "components" / "llama.cpp",
-                  paths.root() / "components" / "runtime" / "llama.cpp"]
-    for folder in candidates:
-        if folder and (Path(folder) / "convert_lora_to_gguf.py").is_file():
-            return str(Path(folder) / "convert_lora_to_gguf.py")
-    return shutil.which("convert_lora_to_gguf.py")
+    env_dir = os.environ.get("ROCKO_LLAMA_CPP_DIR", "").strip()
+    if env_dir:
+        safe_dir = paths.safe_path(env_dir, must_exist=True)
+        script = safe_dir / "convert_lora_to_gguf.py"
+        if script.is_file() and not script.is_symlink():
+            return str(paths.safe_path(str(script), must_exist=True))
+    for folder in (paths.root() / "components" / "llama.cpp", paths.root() / "components" / "runtime" / "llama.cpp"):
+        script = folder / "convert_lora_to_gguf.py"
+        if script.is_file() and not script.is_symlink():
+            try:
+                return str(paths.safe_path(str(script), must_exist=True))
+            except ToolError:
+                continue
+    which_hit = shutil.which("convert_lora_to_gguf.py")
+    if which_hit and not paths.is_c_drive_raw(which_hit):
+        try:
+            return str(paths.safe_path(which_hit, must_exist=True))
+        except ToolError:
+            real = os.path.realpath(which_hit)
+            if os.name != "nt" and not paths.is_c_drive_raw(real) and (
+                paths._within(real, "/usr/bin") or paths._within(real, "/usr/local/bin")
+            ):
+                return real
+    return None
 
 
 def gguf(args: dict, packages: dict) -> dict:

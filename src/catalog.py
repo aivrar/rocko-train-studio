@@ -89,7 +89,7 @@ MODALITIES = {
         "label": "Voice & TTS",
         "methods": [
             _m("chatterbox_lora", "Chatterbox T3 LoRA", "LoRA on the T3 backbone.",
-               ["audio_transcript_jsonl", "ljspeech"], ["torch", "peft", "chatterbox", "librosa"]),
+               ["audio_transcript_jsonl", "ljspeech"], ["torch", "peft", "chatterbox", "soundfile", "torchaudio"]),
             _m("coqui_tts_finetune", "Coqui VITS finetune", "coqui-tts-trainer fine-tune.",
                ["audio_transcript_jsonl", "ljspeech"], ["torch", "coqui_tts_trainer", "coqui_tts"]),
             _m("tts_lora_generic", "LM-backbone TTS LoRA", "Orpheus (SNAC) or rows with precomputed audio_codes.",
@@ -108,9 +108,9 @@ MODALITIES = {
         "label": "Speech-to-Text (Whisper)",
         "methods": [
             _m("whisper_lora_8bit", "Whisper LoRA 8-bit", "8-bit base with LoRA.", ["audio_transcript_jsonl"],
-               LM_PACKAGES + ["bitsandbytes", "librosa"]),
+               LM_PACKAGES + ["bitsandbytes", "soundfile", "torchaudio"]),
             _m("whisper_lora_bf16", "Whisper LoRA bf16", "Full precision base with LoRA.", ["audio_transcript_jsonl"],
-               LM_PACKAGES + ["librosa"]),
+               LM_PACKAGES + ["soundfile", "torchaudio"]),
         ],
         "base_models": [
             "openai/whisper-large-v3-turbo",
@@ -134,13 +134,13 @@ MODALITIES = {
             )
         ],
         "base_models": [
+            "black-forest-labs/FLUX.1-dev",
             "black-forest-labs/FLUX.2-dev",
+            "stabilityai/stable-diffusion-3.5-medium",
+            "stabilityai/stable-diffusion-xl-base-1.0",
             "Qwen/Qwen-Image",
             "Wan-AI/Wan2.2-T2V-14B",
             "Lightricks/LTX-Video",
-            "black-forest-labs/FLUX.1-dev",
-            "stabilityai/stable-diffusion-3.5-medium",
-            "stabilityai/stable-diffusion-xl-base-1.0",
         ],
         "post_training_presets": [{"id": "anyflow_fast_steps", "label": "AnyFlow fast-step distillation",
                                    "license": "Apache-2.0", "stage": "diffusion post-training", "steps": 4,

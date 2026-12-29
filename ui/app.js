@@ -243,19 +243,19 @@ const FALLBACK_CATALOG = [
     methods: ['diffusers_lora', 'lycoris_loha', 'lycoris_lokr', 'dreambooth_lora'],
     dataset_formats: ['image_caption_folder'],
     base_models: [
+      'black-forest-labs/FLUX.1-dev',
       'black-forest-labs/FLUX.2-dev',
+      'stabilityai/stable-diffusion-3.5-medium',
+      'stabilityai/stable-diffusion-xl-base-1.0',
       'Qwen/Qwen-Image',
       'Wan-AI/Wan2.2-T2V-14B',
       'Lightricks/LTX-Video',
-      'black-forest-labs/FLUX.1-dev',
-      'stabilityai/stable-diffusion-3.5-medium',
-      'stabilityai/stable-diffusion-xl-base-1.0',
     ],
     default_preset: {
       modality: 'diffusion',
       method: 'diffusers_lora',
-      base_model: 'black-forest-labs/FLUX.2-dev',
-      output_slug: 'flux2-dev-lora',
+      base_model: 'black-forest-labs/FLUX.1-dev',
+      output_slug: 'flux1-dev-lora',
       lora_rank: 16,
       lora_alpha: 16,
       lora_dropout: 0.0,
@@ -592,7 +592,8 @@ function inferModelParamsB(modelName, fallback = 7.0) {
     const parsedM = Number(mM[1]) / 1000;
     if (Number.isFinite(parsedM) && parsedM > 0) return parsedM;
   }
-  if (/whisper-large/i.test(text)) return 0.8;
+  if (/whisper-large.*turbo/i.test(text)) return 0.81;
+  if (/whisper-large/i.test(text)) return 1.55;
   if (/bge-large/i.test(text)) return 0.34;
   if (/qwen-image/i.test(text)) return 20.0;
   if (/ltx-video/i.test(text)) return 2.0;

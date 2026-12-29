@@ -1313,6 +1313,11 @@ textarea {
   word-break: break-word;
 }
 
+.log-viewer-compact {
+  min-height: 84px;
+  max-height: 220px;
+}
+
 /* Exports */
 .export-actions-grid {
   display: grid;

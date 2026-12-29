@@ -19,22 +19,22 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-train-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.2.2</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.2.3</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 11 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
 
-## What's New in `v0.2.2` (GGUF Safety Preflight & AnyFlow Diffusion)
+## What's New in `v0.2.3` (Security, Cross-Platform & GGUF Safety Hardening)
 
-- **Zero-Execution Static GGUF Safety Scanner (`gguf_safety_check`):** Bounded, read-only GGUF v2/v3 metadata and Jinja2 chat-template SSTI scanner before fine-tuning or quantization (`15` tools total).
-- **AnyFlow Diffusion Preset:** Added AnyFlow diffusion training recipe validation and hardware-agnostic preset tuning alongside QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, and LoRA/LoHa/LoKr.
-- **Canvas Safety & Preset Controls + Skill Guide:** Integrated preflight scan card in Canvas and full agent playbook in [`docs/SKILL.md`](docs/SKILL.md).
+- **Hardened Path, Symlink & Remote-Code Guardrails:** Strict `safe_path()` validation across `acestep_checkpoint`, `acestep_project_root`, `ROCKO_LLAMA_CPP_DIR`, full `vlm_jsonl` image lists, generated trainer `resolve()`, and `resume` re-validation; `trust_remote_code=True` disabled by default.
+- **Cross-Platform Host Context & SQLite WAL:** Full Windows + Linux/WSL worker supervision, `ROCKO_APP_DIR`/`AR_STATE_ROOT`/`context` portable root derivation, `gpu.use` gate on `run_control`, cancel-safe checkpoint protection, and SQLite WAL (`busy_timeout=30000`).
+- **Zero-Execution Static GGUF Safety Scanner (`gguf_safety_check`) & AnyFlow 4-Step Distillation:** Bounded GGUF v2/v3 Jinja2 SSTI scanner (`15` tools total) inside the Exports & Deploy panel and AnyFlow 4-step diffusion distillation schedule.
 
 ## What It Does
 
-**Rocko Train Studio** (`v0.2.2`) is a Tier 2 Overlay [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for full-spectrum local model and adapter training. It **reuses Agent Rocko's already-installed shared PyTorch/CUDA stack** with zero duplicate wheel bloat:
+**Rocko Train Studio** (`v0.2.3`) is a Tier 2 Overlay [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for full-spectrum local model and adapter training. It **reuses Agent Rocko's already-installed shared PyTorch/CUDA stack** with zero duplicate wheel bloat:
 
 | Modality | Supported Methods | Dataset Formats |
 | --- | --- | --- |
@@ -58,7 +58,7 @@
 
 ## Agent Tools Exposed
 
-`runtime_status`, `catalog_presets`, `vram_estimate`, `dataset_list`, `dataset_register`, `dataset_validate`, `dataset_delete`, `recipe_list`, `recipe_save`, `preflight`, `run_start`, `run_list`, `run_control`, `artifact_export`.
+`runtime_status`, `catalog_presets`, `gguf_safety_check`, `vram_estimate`, `dataset_list`, `dataset_register`, `dataset_validate`, `dataset_delete`, `recipe_list`, `recipe_save`, `preflight`, `run_start`, `run_list`, `run_control`, `artifact_export`.
 
 ## Offline Tests
 
@@ -87,7 +87,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.1.2` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
 | [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.2.2` | Audio-driven lip-sync & portrait expression studio — MuseTalk lip-sync + LivePortrait expression/gaze/head-pose animation & combined pipeline | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
 | [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.3` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, magnets, optional seeding & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
-| **Rocko Train Studio** *(this app)* | `v0.2.2` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion + AnyFlow preset & pre-training GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
+| **Rocko Train Studio** *(this app)* | `v0.2.3` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion + AnyFlow preset & pre-training GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
 
 ### Official Curated MIT Skill Packs (6 Packs · `v2.0.0` · `74` Deep Skills, `140` Lessons · [`topic:agent-rocko-skill`](https://github.com/topics/agent-rocko-skill))
 

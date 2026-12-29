@@ -44,17 +44,44 @@ class Report:
         }
 
 
+def _has_symlink(raw_target: Path, stop_at: Path | None = None) -> bool:
+    cur = raw_target
+    stop_key = paths._norm_cmp(stop_at) if stop_at is not None else ""
+    visited: set[str] = set()
+    while True:
+        key = paths._norm_cmp(cur)
+        if key in visited:
+            break
+        visited.add(key)
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            return True
+        if stop_key and key == stop_key:
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
 def _media(report: Report, base: Path, ref: object, exts: set) -> str | None:
     """Check one referenced file; return a problem string or None."""
     if not isinstance(ref, str) or not ref.strip():
         return "file reference must be a non-empty string"
     try:
-        paths.check_text(ref)
-        norm = ref.replace("\\", "/")
-        absolute = norm.startswith("/") or norm[1:2] == ":"
-        path = paths.safe_path(norm if absolute else f"{base}/{norm}")
+        cleaned = paths.check_text(ref)
+        norm = cleaned.replace("\\", "/")
+        absolute = norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":")
+        raw_candidate = Path(norm) if absolute else (base / norm)
+        if ".." not in norm.split("/") and _has_symlink(raw_candidate, None if absolute else base):
+            return "unsafe file reference: symbolic links are not allowed"
+        path = paths.safe_path(norm if absolute else str(base / norm))
     except ToolError as exc:
         return f"unsafe file reference: {exc.message}"
+    if path.is_symlink():
+        return "unsafe file reference: symbolic links are not allowed"
     if path.suffix.lower() not in exts:
         return f"unsupported file type: {path.name}"
     try:
@@ -105,7 +132,7 @@ def _check_row(report: Report, base: Path, fmt: str, row: dict) -> str | None:
         images = row.get("images")
         if not isinstance(images, list) or not images:
             return "needs a non-empty 'images' list"
-        for ref in images[:16]:
+        for ref in images:
             problem = _media(report, base, ref, IMAGE_EXT)
             if problem:
                 return problem
@@ -131,26 +158,44 @@ def _lines(report: Report, path: Path):
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         number = 0
         while True:
-            line = handle.readline(MAX_LINE)
-            if not line or report.items >= MAX_ITEMS:
+            line = handle.readline(MAX_LINE + 1)
+            if not line:
                 return
             number += 1
-            if line.strip():
-                yield number, line.strip()
+            if len(line) > MAX_LINE and not line.endswith("\n"):
+                report.add(number, f"line exceeds {MAX_LINE} character limit", None)
+                return
+            if not line.strip():
+                continue
+            if report.items >= MAX_ITEMS:
+                report.add(number, f"dataset exceeds {MAX_ITEMS} items limit", None)
+                return
+            yield number, line.strip()
 
 
 def _find_file(path: Path, pattern: str) -> Path:
     if path.is_file():
+        if path.is_symlink():
+            raise ToolError("path.symlink_escape", "Dataset file must not be a symlink.")
         return path
     found = sorted(path.glob(pattern))
     if not found:
         raise ToolError("dataset.no_data", f"No {pattern} file found in {path}")
+    if found[0].is_symlink():
+        raise ToolError("path.symlink_escape", "Dataset file must not be a symlink.")
     return paths.safe_path(str(found[0]), must_exist=True)
 
 
 def validate(path_value: str, fmt: str) -> dict:
     if fmt not in FORMATS:
         raise ToolError("dataset.bad_format", f"Unknown dataset format: {fmt}")
+    raw_checked = paths.check_text(path_value)
+    if raw_checked and not (".." in raw_checked.replace("\\", "/").split("/")):
+        try:
+            if Path(raw_checked).is_symlink():
+                raise ToolError("path.symlink_escape", "Dataset path must not be a symlink.")
+        except OSError:
+            pass
     path = paths.safe_path(path_value, must_exist=True)
     report = Report()
     if fmt in ("acestep_folder", "image_caption_folder", "ljspeech") and not path.is_dir():
@@ -158,7 +203,8 @@ def validate(path_value: str, fmt: str) -> dict:
 
     if fmt == "acestep_folder" or fmt == "image_caption_folder":
         exts = AUDIO_EXT if fmt == "acestep_folder" else IMAGE_EXT
-        files = sorted(p for p in path.iterdir() if p.suffix.lower() in exts)[:MAX_ITEMS]
+        all_files = sorted(p for p in path.iterdir() if p.suffix.lower() in exts)
+        files = all_files[:MAX_ITEMS]
         for index, item in enumerate(files, 1):
             problem = _media(report, path, item.name, exts)
             if fmt == "image_caption_folder":
@@ -166,11 +212,16 @@ def validate(path_value: str, fmt: str) -> dict:
             else:
                 sidecars = [path / f"{item.stem}.caption.txt", path / f"{item.stem}.json"]
                 needed = f"missing {item.stem}.caption.txt or .json"
-                if not (path / f"{item.stem}.lyrics.txt").is_file():
+                lyrics = path / f"{item.stem}.lyrics.txt"
+                if lyrics.is_symlink() or not lyrics.is_file():
                     problem = problem or f"missing {item.stem}.lyrics.txt"
-            if not any(s.is_file() and s.stat().st_size for s in sidecars):
+            if any(s.is_symlink() for s in sidecars):
+                problem = problem or "unsafe file reference: sidecar symlink not allowed"
+            elif not any(s.is_file() and s.stat().st_size for s in sidecars):
                 problem = problem or needed
             report.add(index, problem, item.name)
+        if len(all_files) > MAX_ITEMS:
+            report.add(MAX_ITEMS + 1, f"dataset exceeds {MAX_ITEMS} items limit", None)
     elif fmt == "ljspeech":
         meta = _find_file(path, "metadata.csv")
         for number, line in _lines(report, meta):
@@ -183,6 +234,9 @@ def validate(path_value: str, fmt: str) -> dict:
     elif fmt == "plain_text":
         files = [path] if path.is_file() else sorted(path.glob("*.txt"))
         for file in files:
+            if file.is_symlink():
+                report.add(0, "unsafe file reference: symbolic links are not allowed", None)
+                continue
             for number, line in _lines(report, paths.safe_path(str(file), must_exist=True)):
                 report.add(number, None, line)
     else:

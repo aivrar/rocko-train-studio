@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.2", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.3", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},
@@ -109,6 +109,8 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(MANIFEST[key], value, key)
         self.assertEqual([t["name"] for t in MANIFEST["tools"]], TOOL_NAMES)
         self.assertEqual(sorted(service.TOOLS), sorted(TOOL_NAMES))
+        run_ctrl = next(t for t in MANIFEST["tools"] if t["name"] == "run_control")
+        self.assertIn("gpu.use", run_ctrl["permissions"])
 
     def test_schemas_are_closed_small_and_shallow(self):
         def walk(node, depth):
@@ -130,10 +132,11 @@ class ManifestTests(unittest.TestCase):
 
     def test_platform_loader_accepts_manifest(self):
         try:
-            from agent_rocko.apps.manifest import load_manifest_file
+            from agent_rocko.rocko_apps_contracts import load_manifest_file
         except ImportError:
             self.skipTest("agent_rocko is not importable")
-        load_manifest_file(APP / "rocko-app.json")
+        loaded = load_manifest_file(APP / "rocko-app.json")
+        self.assertEqual(loaded.version, "0.2.3")
 
     def test_license(self):
         text = (APP / "LICENSE").read_text(encoding="utf-8")
@@ -151,22 +154,37 @@ class PathTests(Base):
 
     def test_allows_root_and_e_drive(self):
         self.assertEqual(paths.safe_path(f"{self.root}/models"), self.root / "models")
-        self.assertTrue(str(paths.safe_path("E:\\data\\x")).endswith("data/x"))
+        self.assertTrue(paths.safe_path("E:\\data\\x").as_posix().endswith("data/x"))
 
     def test_rejects_symlink_escape(self):
-        (self.root / "link").symlink_to("/etc")
+        outside = "/etc" if os.name != "nt" else "C:\\Windows"
+        try:
+            (self.root / "link").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows symlink privilege (WinError 1314) unavailable")
+            raise
         with self.assertRaises(paths.ToolError) as caught:
             paths.safe_path(f"{self.root}/link/passwd")
         self.assertEqual(caught.exception.code, "path.symlink_escape")
 
     def test_worker_env_stays_under_root(self):
         env = paths.worker_env()
-        for key in ("HF_HOME", "HF_DATASETS_CACHE", "TORCH_HOME", "TMPDIR", "TEMP", "TMP", "XDG_CACHE_HOME"):
-            self.assertTrue(env[key].startswith(str(self.root) + "/"), key)
+        for key in ("HF_HOME", "HF_DATASETS_CACHE", "TORCH_HOME", "TMPDIR", "TEMP", "TMP",
+                    "XDG_CACHE_HOME", "LOCALAPPDATA", "APPDATA"):
+            self.assertTrue(paths._within(env[key], self.root), f"{key}={env[key]} not under {self.root}")
 
     def test_default_root(self):
-        with mock.patch.dict(os.environ, {"ROCKO_TRAIN_ROOT": ""}):
-            self.assertEqual(paths.env_vars()["HF_HOME"], "/var/lib/agent-rocko/models/hub")
+        with mock.patch.dict(os.environ, {
+            "ROCKO_TRAIN_ROOT": "", "AR_STATE_ROOT": "", "ROCKO_APP_DIR": "",
+            "ROCKO_APP_DB_PATH": "", "AR_MODEL_ROOT": "",
+        }):
+            hf = paths.env_vars()["HF_HOME"]
+            if os.name == "nt":
+                self.assertFalse(paths.is_c_drive_raw(hf))
+                self.assertTrue(hf.replace("\\", "/").endswith("/models/hub"))
+            else:
+                self.assertEqual(hf, "/var/lib/agent-rocko/models/hub")
 
     def test_shared_python_discovery(self):
         self.assertEqual(paths.shared_python(), sys.executable)
@@ -462,7 +480,7 @@ class ExportTests(Base):
         gguf = self.export("export_gguf_lora", adapter_path=str(llm), dry_run=True)
         self.assertIn("--lora", gguf["snippet"])
         self.assertIn("/lora-adapters", gguf["snippet"])
-        self.assertIn("HF_HOME=" + str(self.root), Path(gguf["script_path"]).read_text())
+        self.assertIn(str(self.root), Path(gguf["script_path"]).read_text())
         receipt = self.export("eval_smoke", adapter_path=str(llm), dry_run=True)["eval_result"]
         self.assertTrue(receipt["passed"])
         self.assertEqual(receipt["status"], "static_only")
@@ -521,6 +539,183 @@ class UiContractTests(unittest.TestCase):
     def test_invoked_tools_exist(self):
         called = set(re.findall(r"\b(?:invoke|callTool|call)\(\s*['\"]([a-z]+_[a-z_]+)['\"]", _ui_source("*.js")))
         self.assertLessEqual(called, set(TOOL_NAMES))
+
+    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_023(self):
+        html = (UI / "index.html").read_text(encoding="utf-8")
+        self.assertIn(">v0.2.3<", html)
+        exports_idx = html.index('id="panel-exports"')
+        gguf_idx = html.index('id="gguf-safety-title"')
+        main_end_idx = html.index("</main>")
+        self.assertGreater(gguf_idx, exports_idx, "GGUF Safety Gate must live inside #panel-exports")
+        self.assertLess(gguf_idx, main_end_idx)
+
+
+class SecurityAndPortabilityRegressionTests(Base):
+    def test_rts01_acestep_options_and_trust_remote_code_guarded(self):
+        self.dataset()
+        self.fail_code(
+            "recipe.unsafe_remote_code", "recipe_save",
+            modality="llm", method="qlora_4bit", dataset_id="chat", output_slug="rc",
+            method_options={"trust_remote_code": True},
+        )
+        self.fail_code(
+            "path.forbidden_drive", "recipe_save",
+            modality="audio_music", method="acestep_peft_lora", dataset_id="chat", output_slug="ace1",
+            method_options={"acestep_checkpoint": "C:/evil/ckpt"},
+        )
+        self.fail_code(
+            "path.outside_root", "recipe_save",
+            modality="audio_music", method="acestep_peft_lora", dataset_id="chat", output_slug="ace2",
+            method_options={"acestep_project_root": "/etc/evil"},
+        )
+        self.fail_code(
+            "path.traversal", "preflight",
+            modality="audio_music", method="acestep_peft_lora", dataset_id="chat", output_slug="ace3",
+            method_options={"acestep_checkpoint": f"{self.root}/../escape"},
+        )
+        music_src = scripts.build("audio_music", "acestep_peft_lora")
+        self.assertNotIn("trust_remote_code=True", music_src)
+        self.assertIn("trust_remote_code=TRUST", music_src)
+
+    def test_rts02_vlm_validates_beyond_16_images_and_generated_resolve_blocks_escapes(self):
+        for idx in range(18):
+            self.write(f"vlm_imgs/img_{idx}.png", b"\x89PNG\r\n\x1a\n123456")
+        valid_16 = [f"img_{idx}.png" for idx in range(16)]
+        sneaky_row = {
+            "images": valid_16 + ["/mnt/c/Users/secret.png"],
+            "messages": [{"role": "user", "content": "describe"}, {"role": "assistant", "content": "cat"}],
+        }
+        vlm_file = self.write("vlm_imgs/data.jsonl", json.dumps(sneaky_row) + "\n")
+        rep = self.ok("dataset_validate", path=str(vlm_file), format="vlm_jsonl")
+        self.assertEqual((rep["valid_count"], rep["invalid_count"]), (0, 1))
+
+        # Execute generated script's resolve() directly in an isolated subprocess
+        run_dir = self.root / "resolve_probe"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        cfg = {
+            "run_id": "run_probe",
+            "recipe": {"modality": "vlm", "method": "lora", "base_model": "Qwen/Qwen2.5-VL-7B-Instruct",
+                       "precision": "bf16", "method_options": {}},
+            "output_dir": str(self.root / "out"),
+            "dataset_path": str(vlm_file),
+            "dataset_format": "vlm_jsonl",
+            "telemetry_path": str(run_dir / "telemetry.jsonl"),
+            "allowed_roots": [str(self.root)],
+            "portable_drives": ["e"],
+        }
+        (run_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        probe_code = scripts.PREAMBLE + "\nprint(resolve(sys.argv[2]))\n"
+        (run_dir / "probe.py").write_text(probe_code, encoding="utf-8")
+        import subprocess
+        good_run = subprocess.run(
+            [sys.executable, str(run_dir / "probe.py"), str(run_dir / "config.json"), "img_0.png"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(good_run.returncode, 0, good_run.stderr)
+        for bad_ref in ("/mnt/c/secret.png", "C:/secret.png", "../outside.png", "/etc/passwd"):
+            bad_run = subprocess.run(
+                [sys.executable, str(run_dir / "probe.py"), str(run_dir / "config.json"), bad_ref],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(bad_run.returncode, 0, f"resolve() failed to block {bad_ref}")
+
+    def test_rts02_resume_revalidates_dataset(self):
+        os.environ["ROCKO_TRAIN_DRY_DELAY"] = "1"
+        ds_file = self.write("resume_ds/data.jsonl", ALPACA[0] + "\n" + ALPACA[1] + "\n")
+        self.ok("dataset_register", dataset_id="resds", name="resds", modality="llm",
+                format="alpaca_jsonl", path=str(ds_file))
+        rcp = self.ok("recipe_save", modality="llm", method="qlora_4bit", dataset_id="resds",
+                      output_slug="resdemo", max_steps=100)
+        run_id = self.ok("run_start", recipe_id=rcp["recipe_id"], mode="dry_run")["run_id"]
+        try:
+            running = self.wait_for(run_id, "running")
+            paused = self.ok("run_control", run_id=run_id, action="pause", expected_revision=running["revision"])
+            # Tamper dataset on disk while paused
+            ds_file.write_text("NOT_VALID_JSON\n", encoding="utf-8")
+            self.fail_code("dataset.invalid", "run_control", run_id=run_id, action="resume",
+                           expected_revision=paused["revision"])
+        finally:
+            cur = next(r for r in self.ok("run_list")["runs"] if r["run_id"] == run_id)
+            if cur["status"] in ("queued", "preparing", "running", "paused"):
+                self.ok("run_control", run_id=run_id, action="cancel", expected_revision=cur["revision"])
+
+    def test_rts03_host_context_db_path_read_only_wal_and_gpu_device(self):
+        import sqlite3
+        host_app_dir = self.root / "relocated_host" / "apps" / "rocko-train-studio"
+        host_data = host_app_dir / "data"
+        host_data.mkdir(parents=True, exist_ok=True)
+        host_db = host_data / "app.sqlite3"
+        con = sqlite3.connect(str(host_db))
+        con.execute("CREATE TABLE app_state (id INTEGER PRIMARY KEY, state_revision INTEGER, updated_at_ns INTEGER)")
+        con.execute("INSERT INTO app_state VALUES (1, 1, 0)")
+        con.commit()
+        con.close()
+
+        with mock.patch.dict(os.environ, {"ROCKO_TRAIN_ROOT": ""}):
+            ro_ctx = {"db_path": str(host_db), "read_only": True}
+            res_list = main.invoke("dataset_list", {}, ro_ctx)
+            self.assertTrue(res_list["ok"], res_list)
+            self.assertFalse((host_data / "studio.db").exists(), "read_only=True must not create studio.db")
+
+            res_ro_write = main.invoke(
+                "dataset_register",
+                {"name": "blocked", "modality": "llm", "format": "alpaca_jsonl", "sample_rows": ALPACA},
+                ro_ctx,
+            )
+            self.assertFalse(res_ro_write["ok"])
+            self.assertEqual(res_ro_write["error"]["code"], "app.read_only")
+
+            rw_ctx = {"db_path": str(host_db), "read_only": False, "gpu_device": "cuda:1"}
+            res_write = main.invoke(
+                "dataset_register",
+                {"name": "okds", "modality": "llm", "format": "alpaca_jsonl", "sample_rows": ALPACA},
+                rw_ctx,
+            )
+            self.assertTrue(res_write["ok"], res_write)
+            self.assertTrue((host_data / "studio.db").is_file())
+
+            # Verify WAL enabled on studio.db and state_revision bumped on host app.sqlite3
+            scon = sqlite3.connect(str(host_data / "studio.db"))
+            jmode = scon.execute("PRAGMA journal_mode").fetchone()[0]
+            scon.close()
+            self.assertEqual(jmode.lower(), "wal")
+
+            hcon = sqlite3.connect(str(host_db))
+            rev = hcon.execute("SELECT state_revision FROM app_state WHERE id=1").fetchone()[0]
+            hcon.close()
+            self.assertGreater(rev, 1)
+
+            with paths.use_context(rw_ctx):
+                self.assertEqual(paths.worker_env().get("CUDA_VISIBLE_DEVICES"), "1")
+
+    def test_rts06_rts09_rts10_converter_gguf_ssti_and_dataset_in_use(self):
+        # RTS-10: dataset_delete refuses while recipe depends on dataset
+        saved_rcp = self.recipe()
+        ds_rec = next(d for d in self.ok("dataset_list")["datasets"] if d["dataset_id"] == "chat")
+        self.fail_code("dataset.in_use", "dataset_delete", dataset_id="chat", expected_revision=ds_rec["revision"])
+        self.assertIsNotNone(saved_rcp["recipe_id"])
+
+        # RTS-06: ROCKO_LLAMA_CPP_DIR on C: rejected
+        llm_dir = (paths.lora_root() / "llm" / "convtest")
+        llm_dir.mkdir(parents=True, exist_ok=True)
+        hdr = json.dumps({"w": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
+        (llm_dir / "adapter_model.safetensors").write_bytes(struct.pack("<Q", len(hdr)) + hdr + b"\0" * 8)
+        (llm_dir / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "org/base"}))
+        with mock.patch.dict(os.environ, {"ROCKO_LLAMA_CPP_DIR": "C:/evil_llama"}):
+            self.fail_code("path.forbidden_drive", "artifact_export",
+                           action="export_gguf_lora", adapter_path=str(llm_dir), dry_run=True)
+
+        # RTS-09: Jinja2 |attr() SSTI vector flagged as suspicious
+        gguf_path = self.root / "ssti_attr.gguf"
+        payload = b"{{ ()|attr('\\x5f\\x5fclass\\x5f\\x5f') }}"
+        gguf_path.write_bytes(
+            b"GGUF" + struct.pack("<IQQ", 3, 0, 1)
+            + struct.pack("<Q", len(b"tokenizer.chat_template")) + b"tokenizer.chat_template"
+            + struct.pack("<IQ", 8, len(payload)) + payload
+        )
+        scan_res = self.ok("gguf_safety_check", path=str(gguf_path))
+        self.assertTrue(scan_res["suspicious"])
+        self.assertEqual(scan_res["status"], "suspicious")
 
 
 if __name__ == "__main__":

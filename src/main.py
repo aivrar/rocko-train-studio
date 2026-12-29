@@ -14,4 +14,5 @@ _service = importlib.import_module(_worker.load_package() + ".service")
 
 
 def invoke(tool: str, arguments: dict | None = None, context: object = None) -> dict:
-    return _service.invoke(tool, {} if arguments is None else arguments)
+    ctx = context if isinstance(context, dict) else {}
+    return _service.invoke(tool, {} if arguments is None else arguments, ctx)

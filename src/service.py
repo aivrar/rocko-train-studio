@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -29,6 +30,11 @@ PACKAGES = {  # reported key -> distribution name
 }
 OPTIONAL = ("trl", "gguf", "chatterbox", "acestep", "coqui_tts", "lion_pytorch", "lycoris", "snac")
 ACTIVE = ("queued", "preparing", "running", "paused")
+RUN_LOOP_METHODS = frozenset({
+    "grpo", "acestep_peft_lora", "acestep_lycoris_lokr", "chatterbox_lora",
+    "diffusers_lora", "lycoris_loha", "lycoris_lokr", "dreambooth_lora",
+    "embedding_contrastive_lora", "reranker_lora", "sequence_cls_lora",
+})
 _LORA_STUDIO_ONLY_DIFFUSION = ("wan2.2", "wan2.1", "wan-ai/", "qwen-image", "qwen/qwen-image", "ltx-video")
 MAX_OUTPUT = 34_000
 _workers: list = []
@@ -110,14 +116,9 @@ def catalog_presets(args: dict) -> dict:
 
 
 def gguf_safety_check(args: dict) -> dict:
-    raw = paths.check_text(args["path"])
-    if raw and ".." not in raw.replace("\\", "/").split("/"):
-        try:
-            if Path(raw).is_symlink():
-                raise ToolError("gguf.invalid_path", "path must name a regular .gguf file.")
-        except OSError:
-            pass
     path = paths.safe_path(args["path"], must_exist=True)
+    if paths.has_symlink_in_chain(args["path"]):
+        raise ToolError("gguf.invalid_path", "path must name a regular .gguf file (symlinks are not allowed).")
     if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".gguf":
         raise ToolError("gguf.invalid_path", "path must name a regular .gguf file.")
     return {"path": str(path), **gguf_safety.scan(path)}
@@ -286,6 +287,8 @@ def _complete(data: dict) -> dict:
         )
     if "trust_remote_code" in opts:
         opts["trust_remote_code"] = bool(opts["trust_remote_code"])
+    if method == "grpo" and int(opts.get("group_size", 4)) < 2:
+        raise ToolError("recipe.invalid", "GRPO requires group_size >= 2.")
     for opt_path_key in ("acestep_checkpoint", "acestep_project_root"):
         if opt_path_key in opts:
             raw_opt = paths.check_text(opts[opt_path_key])
@@ -395,10 +398,15 @@ def _check(recipe: dict, live: bool) -> dict:
     if missing:
         add("error" if live else "warning", "packages.missing", "Not installed: " + ", ".join(missing))
 
+    seq_len = recipe["max_seq_len"]
+    if recipe["modality"] == "diffusion":
+        res = (recipe.get("method_options") or {}).get("resolution")
+        if isinstance(res, int) and not isinstance(res, bool) and res >= 16:
+            seq_len = res
     estimate = vram_estimate({
         **{k: recipe[k] for k in ("modality", "method", "model_params_b", "batch_size", "grad_accum",
                                   "lora_rank", "precision", "grad_checkpointing", "optimizer")},
-        "seq_len": recipe["max_seq_len"], "gpu_vram_gb": recipe.get("gpu_vram_gb")})
+        "seq_len": seq_len, "gpu_vram_gb": recipe.get("gpu_vram_gb")})
     if not estimate["fits"]:
         add("error" if live else "warning", "vram.insufficient",
             f"Estimated {estimate['total_gb']} GB exceeds available VRAM.")
@@ -648,10 +656,30 @@ def run_list(args: dict) -> dict:
     return {"runs": [_run_view(_reconcile(r)) for r in records[:limit]], "total": len(records)}
 
 
+def _win_kill_tree(pid: int) -> None:
+    """Force-kill a Windows process and all of its child processes (fallback to TerminateProcess)."""
+    if pid <= 0:
+        return
+    try:
+        done = subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(int(pid))],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+        if done.returncode == 0:
+            return
+    except Exception:
+        pass
+    _win_terminate_pid(pid)
+
+
 def _signal(pid: int, *signals: int) -> None:
     if os.name == "nt":
         if 9 in signals or getattr(signal, "SIGTERM", 15) in signals:
-            _win_terminate_pid(pid)
+            _win_kill_tree(pid)
         return
     for sig in signals:
         try:
@@ -663,43 +691,85 @@ def _signal(pid: int, *signals: int) -> None:
                 pass
 
 
-def _cancel_worker(run_id: str, run_dir: Path, pid: int | None) -> None:
+def _posix_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        if Path(f"/proc/{pid}/stat").is_file():
+            state = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0]
+            if state in ("Z", "X"):
+                return False
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, IndexError, OSError):
+        return False
+    except PermissionError:
+        return True
+
+
+def _cancel_worker(run_id: str, run_dir: Path, pid: int | None, *, grace_seconds: float = 1.5) -> None:
     try:
         (run_dir / "cancel.flag").write_text("1", encoding="utf-8")
         (run_dir / "pause.flag").unlink(missing_ok=True)
     except OSError:
         pass
+    try:
+        trainer_pid = int((run_dir / "trainer.pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        trainer_pid = 0
     if os.name == "nt":
-        try:
-            trainer_pid = int((run_dir / "trainer.pid").read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
-            trainer_pid = 0
-        deadline = time.monotonic() + 0.35
+        deadline = time.monotonic() + min(0.35, max(0.05, grace_seconds))
         while time.monotonic() < deadline and _pid(run_id) is not None:
             time.sleep(0.03)
         if trainer_pid:
-            _win_terminate_pid(trainer_pid)
+            _win_kill_tree(trainer_pid)
         if pid:
-            _win_terminate_pid(pid)
-    elif pid:
+            _win_kill_tree(pid)
+    else:
         sigs = [signal.SIGTERM]
         if hasattr(signal, "SIGCONT"):
             sigs.append(signal.SIGCONT)
-        _signal(pid, *sigs)
-    deadline = time.monotonic() + 1.5
-    while time.monotonic() < deadline and _pid(run_id) is not None:
+        if pid:
+            _signal(pid, *sigs)
+        if trainer_pid and trainer_pid != pid:
+            _signal(trainer_pid, *sigs)
+        deadline = time.monotonic() + max(0.05, grace_seconds)
+        while time.monotonic() < deadline:
+            worker_alive = _pid(run_id) is not None
+            trainer_alive = bool(trainer_pid and trainer_pid != pid and _posix_pid_alive(trainer_pid))
+            if not worker_alive and not trainer_alive:
+                break
+            time.sleep(0.03)
+        # Escalate to SIGKILL on process group + trainer child if still alive after grace timeout.
+        if pid and _pid(run_id) is not None:
+            _signal(pid, signal.SIGKILL)
+        if trainer_pid and trainer_pid != pid and _posix_pid_alive(trainer_pid):
+            _signal(trainer_pid, signal.SIGKILL)
+    reap_deadline = time.monotonic() + 0.5
+    while time.monotonic() < reap_deadline and _pid(run_id) is not None:
         time.sleep(0.03)
     _workers[:] = [proc for proc in _workers if proc.poll() is None]
 
 
-def _revalidate_before_resume(run_dir: Path) -> dict:
+def _has_resumable_loop_checkpoint(out_dir: Path) -> bool:
+    if not out_dir.is_dir():
+        return False
+    for entry in out_dir.iterdir():
+        if entry.is_dir() and not entry.is_symlink() and re.fullmatch(r"checkpoint-\d+", entry.name):
+            state_file = entry / "rocko_loop_state.pt"
+            if state_file.is_file() and not state_file.is_symlink():
+                return True
+    return False
+
+
+def _revalidate_before_resume(run_dir: Path, *, require_checkpoint: bool = False) -> dict:
     config_path = run_dir / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ToolError("run.corrupt_config", f"Unable to read run config.json: {exc}") from exc
-    _complete(config.get("recipe") or {})
-    paths.safe_path(config["output_dir"])
+    recipe = _complete(config.get("recipe") or {})
+    out_path = paths.safe_path(config["output_dir"])
     report = datasets.validate(config["dataset_path"], config["dataset_format"])
     if not report["valid_count"] or report["invalid_count"]:
         raise ToolError(
@@ -707,6 +777,18 @@ def _revalidate_before_resume(run_dir: Path) -> dict:
             f"Dataset failed re-validation before resume ({report['invalid_count']} invalid, "
             f"{report['valid_count']} valid).",
         )
+    if require_checkpoint and config.get("mode") == "live":
+        method = recipe.get("method", "")
+        if method == "coqui_tts_finetune":
+            raise ToolError(
+                "run.resume_unsupported",
+                "Restarting a stopped coqui_tts_finetune run from checkpoint is not supported; start a new run.",
+            )
+        if method in RUN_LOOP_METHODS and not _has_resumable_loop_checkpoint(out_path):
+            raise ToolError(
+                "run.resume_unsupported",
+                f"Cannot resume stopped {method} run: no saved checkpoint with rocko_loop_state.pt found in {out_path}.",
+            )
     return config
 
 
@@ -754,8 +836,9 @@ def run_control(args: dict) -> dict:
         return {"run_id": run_id, "status": status, "deleted": True}
 
     resumed_config = None
+    pre_pid = _pid(run_id) if action == "resume" else None
     if action == "resume":
-        resumed_config = _revalidate_before_resume(run_dir)
+        resumed_config = _revalidate_before_resume(run_dir, require_checkpoint=(pre_pid is None))
 
     target = {"pause": "paused", "resume": "running", "cancel": "cancelled"}[action]
     changes = {"status": target, "spawned_at": time.time()}
@@ -784,6 +867,9 @@ def run_control(args: dict) -> dict:
             if hasattr(signal, "SIGCONT"):
                 _signal(pid, signal.SIGCONT)
         else:  # worker is gone: restart from the newest checkpoint
+            if pre_pid is not None:
+                # Worker exited between pre-check and transition; enforce checkpoint requirement now.
+                _revalidate_before_resume(run_dir, require_checkpoint=True)
             config_path = run_dir / "config.json"
             config = dict(resumed_config or {})
             config["resume"] = True
@@ -791,6 +877,9 @@ def run_control(args: dict) -> dict:
             config["portable_drives"] = sorted(paths.portable_drives())
             config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
             updated = db.transition("run", run_id, ("running",), {"status": "queued"})
+            if not updated:
+                current = db.require("run", run_id)
+                raise ToolError(db.CONFLICT, "Run changed while resuming.", current["revision"])
             _spawn(run_id)
     return {"run_id": run_id, "status": updated["status"], "revision": updated["revision"], "deleted": False}
 

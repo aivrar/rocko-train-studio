@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.3", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.4", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},
@@ -136,7 +136,7 @@ class ManifestTests(unittest.TestCase):
         except ImportError:
             self.skipTest("agent_rocko is not importable")
         loaded = load_manifest_file(APP / "rocko-app.json")
-        self.assertEqual(loaded.version, "0.2.3")
+        self.assertEqual(loaded.version, "0.2.4")
 
     def test_license(self):
         text = (APP / "LICENSE").read_text(encoding="utf-8")
@@ -154,7 +154,12 @@ class PathTests(Base):
 
     def test_allows_root_and_e_drive(self):
         self.assertEqual(paths.safe_path(f"{self.root}/models"), self.root / "models")
-        self.assertTrue(paths.safe_path("E:\\data\\x").as_posix().endswith("data/x"))
+        self.assertEqual(paths.safe_path(f"{self.root}/models/hf_datasets/x"), self.root / "models" / "hf_datasets" / "x")
+        with self.assertRaises(paths.ToolError):
+            paths.safe_path("E:\\data\\x")
+        ws = "E:\\data" if os.name == "nt" else "/mnt/e/data"
+        with mock.patch.dict(os.environ, {"ROCKO_TRAIN_WORKSPACE_ROOTS": ws}):
+            self.assertTrue(paths.safe_path("E:\\data\\x").as_posix().endswith("data/x"))
 
     def test_rejects_symlink_escape(self):
         outside = "/etc" if os.name != "nt" else "C:\\Windows"
@@ -540,9 +545,9 @@ class UiContractTests(unittest.TestCase):
         called = set(re.findall(r"\b(?:invoke|callTool|call)\(\s*['\"]([a-z]+_[a-z_]+)['\"]", _ui_source("*.js")))
         self.assertLessEqual(called, set(TOOL_NAMES))
 
-    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_023(self):
+    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_024(self):
         html = (UI / "index.html").read_text(encoding="utf-8")
-        self.assertIn(">v0.2.3<", html)
+        self.assertIn(">v0.2.4<", html)
         exports_idx = html.index('id="panel-exports"')
         gguf_idx = html.index('id="gguf-safety-title"')
         main_end_idx = html.index("</main>")

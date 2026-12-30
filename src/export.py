@@ -1,17 +1,33 @@
 """Adapter listing and export: merge, GGUF, ACE-Step registration, smoke eval."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
+import hashlib
 import json
 import math
 import os
 import shutil
 import struct
 import subprocess
+import threading
+import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
 
 from . import db, paths
 from .paths import ToolError
+
+_EXPORT_THREAD_LOCKS: dict[str, threading.Lock] = {}
+_EXPORT_LOCKS_GUARD = threading.Lock()
 
 WEIGHTS = ("adapter_model.safetensors", "adapter_model.bin", "pytorch_lora_weights.safetensors",
            "lokr_weights.safetensors")
@@ -50,7 +66,7 @@ print("merge complete", flush=True)
 '''
 
 EVAL_SCRIPT = '''"""Generate with the base model and with the adapter for one prompt."""
-import json, sys
+import json, os, sys
 from pathlib import Path
 import torch
 import transformers as tf
@@ -68,7 +84,11 @@ def answer(m):
 
 base = answer(model)
 tuned = answer(PeftModel.from_pretrained(model, cfg["adapter"]))
-Path(cfg["result"]).write_text(json.dumps({"base_output": base, "adapter_output": tuned}), encoding="utf-8")
+res_path = Path(cfg["result"])
+payload = {"base_output": base, "adapter_output": tuned, "cache_key": cfg.get("cache_key", "")}
+tmp_path = res_path.with_name(f".{res_path.name}.{os.getpid()}.tmp")
+tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+os.replace(tmp_path, res_path)
 '''
 
 
@@ -146,27 +166,94 @@ def _export_dir(args: dict, default: str) -> Path:
     return target
 
 
-def _pid_alive(pid: int) -> bool:
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+@contextmanager
+def _export_lock(lock_dir: Path):
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / ".export.lock"
+    key = paths._norm_cmp(lock_path)
+    with _EXPORT_LOCKS_GUARD:
+        tlock = _EXPORT_THREAD_LOCKS.setdefault(key, threading.Lock())
+    with tlock:
+        if fcntl is not None:
+            with lock_path.open("a+", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            return
+        if msvcrt is not None:
+            with lock_path.open("a+b") as fh:
+                fh.seek(0)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            return
+        yield
+
+
+def _pid_alive(pid: int, *, expected_marker: str = "", spawned_at: float = 0.0) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        EPOCH_AS_FILETIME = 116444736000000000
+
+        class _FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
         try:
             kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
             if not handle:
                 return False
             try:
                 code = ctypes.c_ulong()
-                return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and int(code.value) == 259
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or int(code.value) != STILL_ACTIVE:
+                    return False
+                if spawned_at > 0:
+                    c_ft, e_ft, k_ft, u_ft = _FILETIME(), _FILETIME(), _FILETIME(), _FILETIME()
+                    if kernel32.GetProcessTimes(
+                        handle, ctypes.byref(c_ft), ctypes.byref(e_ft), ctypes.byref(k_ft), ctypes.byref(u_ft)
+                    ):
+                        quad = (int(c_ft.dwHighDateTime) << 32) | int(c_ft.dwLowDateTime)
+                        created_unix = (quad - EPOCH_AS_FILETIME) / 10_000_000.0
+                        if created_unix > spawned_at + 15.0:
+                            return False
+                return True
             finally:
                 kernel32.CloseHandle(handle)
         except Exception:
             return False
     try:
-        if Path(f"/proc/{pid}/stat").is_file():
-            state = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0]
+        stat_path = Path(f"/proc/{pid}/stat")
+        if stat_path.is_file():
+            state = stat_path.read_text(errors="replace").rsplit(")", 1)[1].split()[0]
             if state in ("Z", "X"):
                 return False
+        if expected_marker:
+            cmdline_path = Path(f"/proc/{pid}/cmdline")
+            if cmdline_path.is_file():
+                cmdline = cmdline_path.read_bytes()
+                if not cmdline or expected_marker.encode("utf-8", errors="ignore") not in cmdline:
+                    return False
         os.kill(pid, 0)
         return True
     except (ProcessLookupError, IndexError, OSError):
@@ -175,29 +262,51 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def _export_job_alive(out_dir: Path) -> int | None:
+    meta_file = out_dir / "export.json"
+    pid_file = out_dir / "export.pid"
+    existing = 0
+    marker = str(out_dir)
+    spawned_at = 0.0
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                existing = int(meta.get("pid") or 0)
+                marker = str(meta.get("marker") or marker)
+                spawned_at = float(meta.get("spawned_at") or 0.0)
+        except (OSError, ValueError, TypeError):
+            existing = 0
+    if not existing:
+        try:
+            existing = int(pid_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            existing = 0
+    if existing and _pid_alive(existing, expected_marker=marker, spawned_at=spawned_at):
+        return existing
+    return None
+
+
 def _spawn(command: list, log: Path) -> None:
-    _CHILDREN[:] = [p for p in _CHILDREN if p.poll() is None]
-    pid_file = log.parent / "export.pid"
-    try:
-        existing = int(pid_file.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        existing = 0
-    if existing and _pid_alive(existing):
-        raise ToolError("export.busy", f"An export job (PID {existing}) is already running in {log.parent}.")
-    popen_kw: dict = {
-        " stdin": subprocess.DEVNULL,
-        "env": paths.worker_env(),
-        "cwd": log.parent,
-    }
-    popen_kw = {"stdin": subprocess.DEVNULL, "env": paths.worker_env(), "cwd": log.parent}
-    if os.name == "nt":
-        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        popen_kw["start_new_session"] = True
-    with log.open("ab") as handle:
-        proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, **popen_kw)
-    pid_file.write_text(str(proc.pid), encoding="utf-8")
-    _CHILDREN.append(proc)
+    with _export_lock(log.parent):
+        _CHILDREN[:] = [p for p in _CHILDREN if p.poll() is None]
+        existing = _export_job_alive(log.parent)
+        if existing:
+            raise ToolError("export.busy", f"An export job (PID {existing}) is already running in {log.parent}.")
+        popen_kw: dict = {"stdin": subprocess.DEVNULL, "env": paths.worker_env(), "cwd": log.parent}
+        if os.name == "nt":
+            popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kw["start_new_session"] = True
+        with log.open("ab") as handle:
+            proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, **popen_kw)
+        now = time.time()
+        _atomic_write_text(log.parent / "export.pid", str(proc.pid))
+        _atomic_write_text(
+            log.parent / "export.json",
+            json.dumps({"pid": proc.pid, "marker": str(log.parent), "spawned_at": now}),
+        )
+        _CHILDREN.append(proc)
 
 
 _CHILDREN: list = []
@@ -235,13 +344,13 @@ def _converter() -> str | None:
         script = safe_dir / "convert_lora_to_gguf.py"
         if script.is_file() and not script.is_symlink():
             return str(paths.safe_path(str(script), must_exist=True))
+    comp_root = os.path.realpath(str(paths.root() / "components"))
     for folder in (paths.root() / "components" / "llama.cpp", paths.root() / "components" / "runtime" / "llama.cpp"):
         script = folder / "convert_lora_to_gguf.py"
         if script.is_file() and not script.is_symlink():
-            try:
-                return str(paths.safe_path(str(script), must_exist=True))
-            except ToolError:
-                continue
+            real = os.path.realpath(str(script))
+            if not paths.is_c_drive_raw(real) and paths._within(real, comp_root):
+                return real
     which_hit = shutil.which("convert_lora_to_gguf.py")
     if which_hit and not paths.is_c_drive_raw(which_hit):
         try:
@@ -316,6 +425,23 @@ def _inspect(file: Path) -> tuple[int, int]:
     return len(tensors), sum(math.prod(t["shape"]) for t in tensors)
 
 
+def _eval_cache_key(folder: Path, weights: Path, base: str, prompt: str) -> str:
+    try:
+        st = weights.stat()
+        mtime_ns, size = st.st_mtime_ns, st.st_size
+    except OSError:
+        mtime_ns, size = 0, 0
+    payload = json.dumps({
+        "adapter": str(folder),
+        "weights": weights.name,
+        "mtime_ns": mtime_ns,
+        "size": size,
+        "base_model": base,
+        "prompt": prompt,
+    }, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def eval_smoke(args: dict, packages: dict) -> dict:
     """Static integrity checks, plus a base-vs-adapter generation job when possible."""
     folder, modality, base = _source(args)
@@ -333,16 +459,49 @@ def eval_smoke(args: dict, packages: dict) -> dict:
     result = {"passed": passed, "status": "static_only", "checks": checks}
     out = _export_dir(args, f"{folder.name}-eval")
     stored = out / "eval_result.json"
+    prompt = args.get("prompt") or "Introduce yourself in one sentence."
+    cache_key = _eval_cache_key(folder, weights, base, prompt)
     ready = all(packages.get(p) for p in ("torch", "transformers", "peft"))
-    if stored.is_file():
-        result.update(json.loads(stored.read_text(encoding="utf-8")), status="completed")
+
+    cached_hit = None
+    if stored.is_file() and not stored.is_symlink():
+        try:
+            parsed = json.loads(stored.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            parsed = None
+        if (
+            isinstance(parsed, dict)
+            and parsed.get("cache_key") == cache_key
+            and isinstance(parsed.get("base_output"), str)
+            and isinstance(parsed.get("adapter_output"), str)
+        ):
+            cached_hit = {"base_output": parsed["base_output"], "adapter_output": parsed["adapter_output"]}
+        elif not _export_job_alive(out):
+            # Corrupt or stale cache (prompt/adapter/base changed); remove so it can be regenerated cleanly.
+            try:
+                stored.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    if cached_hit is not None:
+        result.update(cached_hit, status="completed")
         message = "Stored base-vs-adapter outputs returned."
+    elif _export_job_alive(out):
+        result["status"] = "running"
+        message = "Generation job is still running; call eval_smoke again for outputs."
     elif passed and modality == "llm" and base and ready and not args.get("dry_run"):
         script, config = out / "eval_script.py", out / "eval_config.json"
-        script.write_text(EVAL_SCRIPT, encoding="utf-8")
-        config.write_text(json.dumps({"base_model": _base(base), "adapter": str(folder), "result": str(stored),
-                                      "prompt": args.get("prompt") or "Introduce yourself in one sentence."}),
-                          encoding="utf-8")
+        _atomic_write_text(script, EVAL_SCRIPT)
+        _atomic_write_text(
+            config,
+            json.dumps({
+                "base_model": _base(base),
+                "adapter": str(folder),
+                "result": str(stored),
+                "prompt": prompt,
+                "cache_key": cache_key,
+            }),
+        )
         _spawn([paths.shared_python(), str(script), str(config)], out / "eval.log")
         result["status"] = "running"
         message = "Generation job started; call eval_smoke again for outputs."

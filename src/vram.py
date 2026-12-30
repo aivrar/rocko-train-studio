@@ -20,8 +20,11 @@ def estimate(modality: str, method: str, model_params_b: float, seq_len: int, ba
     else:
         trainable = params * min(1.0, lora_rank * 0.0006)
     moment_bytes = {"adamw_8bit": 2, "lion": 4}.get(optimizer, 8)
-    optim = trainable * moment_bytes / GIB
-    grads = trainable * (2 if method in FULL_METHODS else 4) / GIB
+    # Full fine-tuning in lower precision keeps 4-byte FP32 master weights in optimizer state
+    # plus 4-byte FP32 gradients alongside the model weights.
+    master_bytes = 4 if (method in FULL_METHODS and precision != "fp32") else 0
+    optim = trainable * (moment_bytes + master_bytes) / GIB
+    grads = trainable * 4 / GIB
 
     size = max(0.05, model_params_b / 7.0) ** 0.5
     if modality == "diffusion":

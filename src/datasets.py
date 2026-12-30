@@ -175,13 +175,13 @@ def _lines(report: Report, path: Path):
 
 def _find_file(path: Path, pattern: str) -> Path:
     if path.is_file():
-        if path.is_symlink():
+        if path.is_symlink() or paths.has_symlink_in_chain(str(path)):
             raise ToolError("path.symlink_escape", "Dataset file must not be a symlink.")
         return path
     found = sorted(path.glob(pattern))
     if not found:
         raise ToolError("dataset.no_data", f"No {pattern} file found in {path}")
-    if found[0].is_symlink():
+    if found[0].is_symlink() or _has_symlink(found[0], path):
         raise ToolError("path.symlink_escape", "Dataset file must not be a symlink.")
     return paths.safe_path(str(found[0]), must_exist=True)
 
@@ -189,14 +189,9 @@ def _find_file(path: Path, pattern: str) -> Path:
 def validate(path_value: str, fmt: str) -> dict:
     if fmt not in FORMATS:
         raise ToolError("dataset.bad_format", f"Unknown dataset format: {fmt}")
-    raw_checked = paths.check_text(path_value)
-    if raw_checked and not (".." in raw_checked.replace("\\", "/").split("/")):
-        try:
-            if Path(raw_checked).is_symlink():
-                raise ToolError("path.symlink_escape", "Dataset path must not be a symlink.")
-        except OSError:
-            pass
     path = paths.safe_path(path_value, must_exist=True)
+    if paths.has_symlink_in_chain(path_value):
+        raise ToolError("path.symlink_escape", "Dataset path or parent directory must not be a symlink.")
     report = Report()
     if fmt in ("acestep_folder", "image_caption_folder", "ljspeech") and not path.is_dir():
         raise ToolError("dataset.not_folder", f"{fmt} needs a folder.")
@@ -232,9 +227,14 @@ def validate(path_value: str, fmt: str) -> dict:
             name = fields[0] if fields[0].lower().endswith(".wav") else fields[0] + ".wav"
             report.add(number, _media(report, path, f"wavs/{name}", AUDIO_EXT), line)
     elif fmt == "plain_text":
-        files = [path] if path.is_file() else sorted(path.glob("*.txt"))
+        if path.is_file():
+            if path.suffix.lower() != ".txt":
+                raise ToolError("dataset.bad_format", "plain_text single-file dataset must have a .txt extension.")
+            files = [path]
+        else:
+            files = sorted(path.glob("*.txt"))
         for file in files:
-            if file.is_symlink():
+            if file.is_symlink() or _has_symlink(file, path):
                 report.add(0, "unsafe file reference: symbolic links are not allowed", None)
                 continue
             for number, line in _lines(report, paths.safe_path(str(file), must_exist=True)):

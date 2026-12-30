@@ -23,8 +23,36 @@ if TRUST and os.environ.get("ROCKO_TRAIN_ALLOW_REMOTE_CODE") != "1":
     raise SystemExit("refused unapproved trust_remote_code")
 STOP = {"flag": False}
 _C_DRIVE_RE = re.compile(r"^(?:(?://[?.]/)?c:(?:/|$)|/mnt/c(?:/|$)|/cygdrive/c(?:/|$))", re.IGNORECASE)
+_DENIED_SEGMENTS = frozenset({
+    "cli-sign-in.json", "secrets", "auth", "tokens", "guardian-state", ".ssh", ".git",
+})
 _ALLOWED_DRIVES = set(CFG.get("portable_drives") or ["e"]) - {"c"}
 _RAW_ROOTS = list(CFG.get("allowed_roots") or [str(DATA), str(OUT.parent)])
+
+
+def _path_segments(p):
+    s = str(p).replace("\\", "/")
+    s = re.sub(r"^[A-Za-z]:/?", "", s)
+    return [seg for seg in s.split("/") if seg]
+
+
+def _check_denied(p, bases, resolved=False):
+    segs = _path_segments(p)
+    for seg in segs:
+        low = seg.lower()
+        if low in _DENIED_SEGMENTS or low.startswith(".env") or low == "agentrocko_apps":
+            raise SystemExit(f"refused protected path segment: {seg!r}")
+    if any(s.lower() == "agentrocko" for s in segs):
+        ok = False
+        for b in bases:
+            bc = os.path.realpath(str(b)) if resolved else str(b)
+            if _within(p, bc):
+                rel = [s.lower() for s in segs[len(_path_segments(bc)):]]
+                if "agentrocko" not in rel:
+                    ok = True
+                    break
+        if not ok:
+            raise SystemExit(f"refused protected AgentRocko path: {p!r}")
 
 
 def _norm_cmp(p):
@@ -101,6 +129,7 @@ def safe_path(value, relative_base=None):
             is_abs = True
         elif slash.startswith("/"):
             is_abs = True
+    bases = [b for b in _RAW_ROOTS if not _is_c_drive(b)]
     if not is_abs:
         if relative_base is None:
             raise SystemExit(f"refused relative path: {value!r}")
@@ -109,17 +138,20 @@ def safe_path(value, relative_base=None):
             raise SystemExit(f"refused symlink path: {value!r}")
     else:
         candidate = Path(os.path.normpath(slash))
-        if _has_symlink(candidate):
+        matching = [b for b in bases if _within(str(candidate), b)]
+        stop_at = max(matching, key=lambda b: len(_norm_cmp(b))) if matching else None
+        if _has_symlink(candidate, stop_at):
             raise SystemExit(f"refused symlink path: {value!r}")
     norm = os.path.normpath(str(candidate))
     if _is_c_drive(norm):
         raise SystemExit(f"refused C: path: {value!r}")
-    bases = [b for b in _RAW_ROOTS if not _is_c_drive(b)]
+    _check_denied(norm, bases, resolved=False)
     if not any(_within(norm, b) for b in bases):
         raise SystemExit(f"refused path outside allowed roots: {value!r}")
     real = os.path.realpath(norm)
     if _is_c_drive(real) or not any(_within(real, os.path.realpath(str(b))) for b in bases):
         raise SystemExit(f"refused symlink escape path: {value!r}")
+    _check_denied(real, bases, resolved=True)
     return real
 
 
@@ -176,13 +208,21 @@ def resolve(ref):
 
 
 def data_file(pattern="*.jsonl"):
-    return DATA if DATA.is_file() else sorted(DATA.glob(pattern))[0]
+    safe_root = Path(safe_path(str(DATA)))
+    target = safe_root if safe_root.is_file() else sorted(safe_root.glob(pattern))[0]
+    return Path(safe_path(str(target)))
 
 
 def rows():
     """Dataset rows as dicts for every text/audio format."""
     if FMT == "plain_text":
-        files = [DATA] if DATA.is_file() else sorted(DATA.glob("*.txt"))
+        safe_data = Path(safe_path(str(DATA)))
+        if safe_data.is_file():
+            if safe_data.suffix.lower() != ".txt":
+                raise SystemExit("plain_text single-file dataset must have a .txt extension")
+            files = [safe_data]
+        else:
+            files = [Path(safe_path(str(f))) for f in sorted(safe_data.glob("*.txt"))]
         out = [{"text": l.strip()} for f in files for l in f.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
     elif FMT == "ljspeech":
         out = []
@@ -285,10 +325,15 @@ def train_args(cls, evaluate=False, **extra):
     return cls(**base)
 
 
+def _sorted_checkpoints(out_dir):
+    found = [p for p in out_dir.glob("checkpoint-*") if p.is_dir() and not p.is_symlink() and re.fullmatch(r"checkpoint-\d+", p.name)]
+    return sorted(found, key=lambda p: int(p.name.split("-")[-1]))
+
+
 def fit(trainer):
     resume = None
     if CFG.get("resume"):
-        found = sorted(OUT.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+        found = _sorted_checkpoints(OUT)
         resume = str(found[-1]) if found else None
     trainer.train(resume_from_checkpoint=resume)
     if should_stop():
@@ -296,7 +341,7 @@ def fit(trainer):
 
 
 def run_loop(params, items, loss_fn, save_fn):
-    """Plain torch loop for trainers that do not use transformers.Trainer."""
+    """Plain torch loop for trainers that do not use transformers.Trainer, with atomic checkpoint resume."""
     import torch
     from transformers import get_scheduler
     batch, accum = R["batch_size"], R["grad_accum"]
@@ -304,8 +349,31 @@ def run_loop(params, items, loss_fn, save_fn):
     optimizer = make_optimizer(params)
     scheduler = get_scheduler(R["lr_scheduler"], optimizer, num_warmup_steps=0, num_training_steps=total)
     params = [p for g in optimizer.param_groups for p in g["params"]]
+    start_step = 1
+    if CFG.get("resume"):
+        resumed = False
+        for ckpt in reversed(_sorted_checkpoints(OUT)):
+            state_path = ckpt / "rocko_loop_state.pt"
+            if state_path.is_file() and not state_path.is_symlink():
+                state = torch.load(safe_path(str(state_path)), map_location="cpu", weights_only=True)
+                saved_params = state.get("params") or []
+                if len(saved_params) != len(params):
+                    raise SystemExit("resume_unsupported: checkpoint parameter count does not match model")
+                with torch.no_grad():
+                    for p, sp in zip(params, saved_params):
+                        if tuple(p.shape) != tuple(sp.shape):
+                            raise SystemExit("resume_unsupported: checkpoint parameter shape mismatch")
+                        p.copy_(sp.to(device=p.device, dtype=p.dtype))
+                optimizer.load_state_dict(state["optimizer"])
+                scheduler.load_state_dict(state["scheduler"])
+                start_step = int(state["step"]) + 1
+                emit("log", message=f"resumed run_loop from {ckpt.name} (next step {start_step}/{total})")
+                resumed = True
+                break
+        if not resumed:
+            raise SystemExit("resume_unsupported: no resumable run_loop checkpoint (rocko_loop_state.pt) found")
     order = []
-    for step in range(1, total + 1):
+    for step in range(start_step, total + 1):
         wait_if_paused()
         if should_stop():
             STOP["flag"] = True
@@ -329,7 +397,17 @@ def run_loop(params, items, loss_fn, save_fn):
             STOP["flag"] = True
             raise SystemExit(143)
         if step % R["save_steps"] == 0:
-            save_fn(OUT / f"checkpoint-{step}")
+            ckpt_dir = OUT / f"checkpoint-{step}"
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            save_fn(ckpt_dir)
+            tmp_state = ckpt_dir / f".rocko_loop_state.{os.getpid()}.tmp"
+            torch.save({
+                "step": step,
+                "params": [p.detach().cpu() for p in params],
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+            }, tmp_state)
+            os.replace(tmp_state, ckpt_dir / "rocko_loop_state.pt")
     if should_stop():
         raise SystemExit(143)
     save_fn(OUT)
@@ -438,6 +516,8 @@ def train_grpo(tok, model, items):
     import re
     import torch
     group = int(OPTS.get("group_size", 4))
+    if group < 2:
+        raise SystemExit("grpo requires group_size >= 2")
     if R["grad_checkpointing"]:
         model.gradient_checkpointing_enable()
 
@@ -464,7 +544,7 @@ def train_grpo(tok, model, items):
             done = [c.tolist() for c in out[:, len(head):]]
             done = [c[:c.index(tok.eos_token_id) + 1] if tok.eos_token_id in c else c for c in done]
             rewards = torch.tensor([score(tok.decode(c, skip_special_tokens=True), row) for c in done], device=model.device)
-            adv = (rewards - rewards.mean()) / (rewards.std() + 1e-4)
+            adv = (rewards - rewards.mean()) / (rewards.std(unbiased=False) + 1e-4)
             batch = pad([{"input_ids": head + c, "labels": [-100] * len(head) + c} for c in done], tok.pad_token_id)
             batch = {k: v.to(model.device) for k, v in batch.items()}
             total = total - (adv * sequence_logp(model, batch)[1]).mean()
@@ -595,7 +675,8 @@ def main():
 AUDIO_MUSIC = r'''
 def preprocess():
     """Use *.pt tensors if present, else run ACE-Step's own preprocessing."""
-    ready = sorted(p for p in DATA.glob("*.pt"))
+    safe_data = Path(safe_path(str(DATA)))
+    ready = [Path(safe_path(str(p))) for p in sorted(safe_data.glob("*.pt"))]
     if ready:
         return ready
     handler_mod = need("acestep.handler")
@@ -742,7 +823,7 @@ def coqui(items):
             tr.save_checkpoint()
             raise SystemExit(0)
 
-    restore = BASE if os.path.isfile(BASE) else ""
+    restore = safe_path(BASE) if os.path.isfile(BASE) else ""
     args = trainer_mod.TrainerArgs(restore_path=restore)
     trainer_mod.Trainer(args, config, str(OUT), model=model, train_samples=train, eval_samples=held or train[:1],
                         callbacks={"on_train_step_end": on_step}).fit()
@@ -811,8 +892,8 @@ WHISPER = r'''
 def main():
     torch, tf, peft = need("torch", "transformers", "peft")
     language, task = OPTS.get("language", "en"), OPTS.get("task", "transcribe")
-    processor = tf.WhisperProcessor.from_pretrained(BASE, language=language, task=task)
-    kwargs = {"torch_dtype": dtype()}
+    processor = tf.WhisperProcessor.from_pretrained(BASE, language=language, task=task, trust_remote_code=TRUST)
+    kwargs = {"torch_dtype": dtype(), "trust_remote_code": TRUST}
     eight = METHOD == "whisper_lora_8bit"
     if eight:
         need("bitsandbytes")
@@ -873,7 +954,7 @@ def main():
     torch, diffusers = need("torch", "diffusers")
     Image = need("PIL.Image")
     ImageOps = need("PIL.ImageOps")
-    pipe = diffusers.DiffusionPipeline.from_pretrained(BASE, torch_dtype=dtype())
+    pipe = diffusers.DiffusionPipeline.from_pretrained(BASE, torch_dtype=dtype(), trust_remote_code=TRUST)
     kind = type(pipe).__name__
     family = next((f for f, names in (("sdxl", ("StableDiffusionXLPipeline",)), ("sd3", ("StableDiffusion3Pipeline",)),
                                       ("flux", ("FluxPipeline", "Flux2Pipeline"))) if kind in names), None)
@@ -890,11 +971,14 @@ def main():
     pipe.to(dev)
     pipe.vae.to(dtype=torch.float32)
     items = []
-    for path in sorted(p for p in DATA.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")):
-        caption = path.with_suffix(".txt").read_text(encoding="utf-8").strip()
+    safe_data = Path(safe_path(str(DATA)))
+    for path in sorted(p for p in safe_data.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")):
+        img_safe = Path(safe_path(str(path)))
+        cap_safe = Path(safe_path(str(path.with_suffix(".txt"))))
+        caption = cap_safe.read_text(encoding="utf-8").strip()
         if trigger and trigger not in caption:
             caption = f"{trigger}, {caption}"
-        image = ImageOps.fit(Image.open(path).convert("RGB"), (res, res))
+        image = ImageOps.fit(Image.open(img_safe).convert("RGB"), (res, res))
         pixels = pipe.image_processor.preprocess(image).to(dev, torch.float32)
         with torch.no_grad():
             latent = pipe.vae.encode(pixels).latent_dist.sample()

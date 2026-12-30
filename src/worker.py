@@ -86,13 +86,49 @@ def main(run_dir: Path) -> int:
     child = None
     trainer_pid_file = run_dir / "trainer.pid"
 
-    def stop(*_):
-        if child and child.poll() is None:
-            child.terminate()
+    def _kill_child_tree(proc: subprocess.Popen | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        if os.name == "nt":
             try:
-                child.wait(30)
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(int(proc.pid))],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=3)
+                return
             except subprocess.TimeoutExpired:
-                child.kill()
+                pass
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+            return
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
+    def stop(*_):
+        _kill_child_tree(child)
         sys.exit(143)
 
     signal.signal(signal.SIGTERM, stop)
@@ -112,8 +148,19 @@ def main(run_dir: Path) -> int:
                 **popen_kw,
             )
             trainer_pid_file.write_text(str(child.pid), encoding="utf-8")
-            code = child.wait()
-            if (run_dir / "cancel.flag").exists() or code in (143, -15):
+            while True:
+                code = child.poll()
+                if code is not None:
+                    break
+                if (run_dir / "cancel.flag").exists():
+                    # Allow a brief cooperative shutdown before force-killing child tree.
+                    try:
+                        code = child.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        _kill_child_tree(child)
+                    return 143
+                time.sleep(0.1)
+            if (run_dir / "cancel.flag").exists() or code in (143, -15, -9):
                 return 143
             if code:
                 error = f"trainer exited with code {code}; see the run log"
@@ -125,6 +172,7 @@ def main(run_dir: Path) -> int:
         error = f"{type(exc).__name__}: {exc}"
         print(error, flush=True)
     finally:
+        _kill_child_tree(child)
         try:
             trainer_pid_file.unlink(missing_ok=True)
         except OSError:

@@ -250,10 +250,20 @@ def _pid_alive(pid: int, *, expected_marker: str = "", spawned_at: float = 0.0) 
                 return False
         if expected_marker:
             cmdline_path = Path(f"/proc/{pid}/cmdline")
+            matched = False
             if cmdline_path.is_file():
                 cmdline = cmdline_path.read_bytes()
-                if not cmdline or expected_marker.encode("utf-8", errors="ignore") not in cmdline:
-                    return False
+                if cmdline and expected_marker.encode("utf-8", errors="ignore") in cmdline:
+                    matched = True
+            if not matched:
+                try:
+                    cwd_target = os.readlink(f"/proc/{pid}/cwd")
+                    if paths._norm_cmp(cwd_target) == paths._norm_cmp(expected_marker):
+                        matched = True
+                except OSError:
+                    pass
+            if not matched:
+                return False
         os.kill(pid, 0)
         return True
     except (ProcessLookupError, IndexError, OSError):

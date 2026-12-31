@@ -19,12 +19,17 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-train-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.2.3</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.2.5</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 12 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
+
+## What's New in `v0.2.5` (Split Leakage Audit, Token Percentiles & Multi-Run Comparison)
+
+- **Train / Val Split Leakage Audit (`dataset_split_audit`):** Pure-stdlib exact & normalized prompt/sample leakage detector across all 13 dataset formats, token-length p50/p95/max percentiles, and safe `12GB / 24GB / 48GB` micro-batch & gradient-accumulation recommendations with 1-click Builder apply.
+- **Side-by-Side Run Comparison (`run_compare`):** Compare 2–6 saved training runs in Canvas or chat with hyperparameter diffs, shared settings, best eval/train loss deltas, and winner summary (`17` tools total).
 
 ## What's New in `v0.2.3` (Security, Cross-Platform & GGUF Safety Hardening)
 
@@ -58,7 +63,7 @@
 
 ## Agent Tools Exposed
 
-`runtime_status`, `catalog_presets`, `gguf_safety_check`, `vram_estimate`, `dataset_list`, `dataset_register`, `dataset_validate`, `dataset_delete`, `recipe_list`, `recipe_save`, `preflight`, `run_start`, `run_list`, `run_control`, `artifact_export`.
+`runtime_status`, `catalog_presets`, `gguf_safety_check`, `vram_estimate`, `dataset_list`, `dataset_register`, `dataset_validate`, `dataset_split_audit`, `dataset_delete`, `recipe_list`, `recipe_save`, `preflight`, `run_start`, `run_list`, `run_control`, `run_compare`, `artifact_export`.
 
 ## Offline Tests
 

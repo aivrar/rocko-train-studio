@@ -1,4 +1,4 @@
-"""The 15 tools, validated against the manifest's input schemas."""
+"""The 17 tools, validated against the manifest's input schemas."""
 from __future__ import annotations
 
 from collections import deque
@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-from . import catalog, datasets, db, export, gguf_safety, paths, scripts, vram
+from . import audit, catalog, datasets, db, export, gguf_safety, paths, scripts, vram
 from .paths import ToolError
 
 PACKAGES = {  # reported key -> distribution name
@@ -216,6 +216,14 @@ def dataset_validate(args: dict) -> dict:
         raise ToolError("args.invalid", "Give dataset_id, or path and format.")
     report = datasets.validate(record["path"], record["format"])
     return _report(args.get("dataset_id", ""), record, report)
+
+
+def dataset_split_audit(args: dict) -> dict:
+    return audit.dataset_split_audit(args)
+
+
+def run_compare(args: dict) -> dict:
+    return audit.run_compare(args, _iter_metrics)
 
 
 def dataset_delete(args: dict) -> dict:
@@ -427,20 +435,22 @@ def preflight(args: dict) -> dict:
     return {k: v for k, v in result.items() if not k.startswith("_")}
 
 
-def _telemetry(run_dir: Path, limit: int = 2000) -> list[dict]:
-    points: deque = deque(maxlen=limit)
+def _iter_metrics(run_dir: Path):
     try:
         with (run_dir / "telemetry.jsonl").open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 try:
                     row = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(row, dict) and row.get("type") == "metric":
-                    points.append(row)
+                    yield row
     except OSError:
         pass
-    return list(points)
+
+
+def _telemetry(run_dir: Path, limit: int = 2000) -> list[dict]:
+    return list(deque(_iter_metrics(run_dir), maxlen=limit))
 
 
 def _number(value: object) -> bool:
@@ -903,7 +913,8 @@ def artifact_export(args: dict) -> dict:
 
 TOOLS = {f.__name__: f for f in (
     runtime_status, catalog_presets, gguf_safety_check, vram_estimate, dataset_list, dataset_register, dataset_validate,
-    dataset_delete, recipe_list, recipe_save, preflight, run_start, run_list, run_control, artifact_export)}
+    dataset_split_audit, dataset_delete, recipe_list, recipe_save, preflight, run_start, run_list, run_control,
+    run_compare, artifact_export)}
 
 
 @functools.lru_cache(maxsize=1)

@@ -447,7 +447,7 @@ def has_symlink_in_chain(value: object) -> bool:
             break
         visited.add(key)
         try:
-            if cur.is_symlink():
+            if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
                 return True
         except OSError:
             return True

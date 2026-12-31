@@ -20,7 +20,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>Rocko Train Studio</h1>
-            <span class="version-pill">v0.2.4</span>
+            <span class="version-pill">v0.2.5</span>
           </div>
           <p class="brand-subtitle">Full-Spectrum Local Model &amp; Adapter Trainer</p>
         </div>
@@ -180,6 +180,41 @@
             </article>
           </div>
         </div>
+
+        <article id="split-audit-card" class="card" aria-labelledby="split-audit-title">
+          <div class="card-header">
+            <div>
+              <h2 id="split-audit-title">Split Leakage Audit &amp; 12 / 24 / 48 GB Batch Sizing</h2>
+              <p class="card-sub">Detect exact &amp; normalized prompt/sample leakage between train and val/test splits, inspect token p50/p95/max percentiles, and plan safe micro-batch / grad-accum settings</p>
+            </div>
+            <span id="split-audit-status-pill" class="pill pill-muted">Idle</span>
+          </div>
+
+          <div class="form-row four-col">
+            <div class="field">
+              <label for="audit-train-ds">Train Split Dataset</label>
+              <select id="audit-train-ds"></select>
+            </div>
+            <div class="field">
+              <label for="audit-eval-ds">Val / Test Split Dataset</label>
+              <select id="audit-eval-ds"></select>
+            </div>
+            <div class="field">
+              <label for="audit-model-params">Model Size (B params)</label>
+              <input id="audit-model-params" type="number" min="0.01" max="1000" step="0.1" value="8" class="tabular">
+            </div>
+            <div class="field">
+              <label for="audit-target-eff">Target Effective Batch</label>
+              <input id="audit-target-eff" type="number" min="1" max="512" step="1" value="16" class="tabular">
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button id="run-split-audit-btn" type="button" class="btn btn-primary btn-sm">Run Split Leakage Audit</button>
+          </div>
+
+          <div id="split-audit-host" class="validation-host"></div>
+        </article>
       </section>
 
       <!-- TAB 3: TRAIN BUILDER & VRAM -->
@@ -417,6 +452,26 @@
             </div>
           </div>
           <div id="runs-table-host" class="table-wrap"></div>
+        </article>
+
+        <article id="run-compare-card" class="card" aria-labelledby="run-compare-title">
+          <div class="card-header">
+            <div>
+              <h2 id="run-compare-title">Side-by-Side Run Comparison (2–6 Runs)</h2>
+              <p class="card-sub">Check 2 to 6 runs above to diff hyperparameters, compare best eval/train loss deltas, and highlight the winning run</p>
+            </div>
+            <div class="runs-toolbar">
+              <select id="compare-metric-select" class="select-compact" aria-label="Primary ranking metric">
+                <option value="auto">Metric: Auto (Eval → Train)</option>
+                <option value="eval_loss">Metric: Best Eval Loss</option>
+                <option value="train_loss">Metric: Best Train Loss</option>
+              </select>
+              <span id="compare-selected-pill" class="pill pill-muted tabular">0 selected</span>
+              <button id="clear-compare-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+              <button id="run-compare-btn" type="button" class="btn btn-primary btn-sm" disabled>Compare Runs</button>
+            </div>
+          </div>
+          <div id="run-compare-host" class="validation-host"></div>
         </article>
 
         <div id="run-detail-stage" class="split-layout runs-detail-layout">

@@ -32,8 +32,8 @@ paths, service, scripts, catalog, vram, export = (
 MANIFEST = json.loads((APP / "rocko-app.json").read_text(encoding="utf-8"))
 TOOL_NAMES = [
     "runtime_status", "catalog_presets", "gguf_safety_check", "vram_estimate", "dataset_list", "dataset_register",
-    "dataset_validate", "dataset_delete", "recipe_list", "recipe_save", "preflight", "run_start",
-    "run_list", "run_control", "artifact_export"]
+    "dataset_validate", "dataset_split_audit", "dataset_delete", "recipe_list", "recipe_save", "preflight",
+    "run_start", "run_list", "run_control", "run_compare", "artifact_export"]
 SCHEMA_KEYS = {"type", "properties", "required", "additionalProperties", "items", "enum",
                "minimum", "maximum", "maxLength", "maxItems", "description"}
 ALPACA = ['{"instruction": "say hi", "output": "hi"}', '{"instruction": "2+2", "output": "4"}']
@@ -99,12 +99,13 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.4", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.5", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},
             "resources": {"gpu": True, "min_vram_mb": 4096, "max_timeout_seconds": 86400},
-            "permissions": ["data.read", "data.write", "network", "gpu.use"], "ui": {"entrypoint": "ui/index.html"}}
+            "permissions": ["data.read", "data.write", "workspace.read", "network", "gpu.use"],
+            "ui": {"entrypoint": "ui/index.html"}}
         for key, value in expected.items():
             self.assertEqual(MANIFEST[key], value, key)
         self.assertEqual([t["name"] for t in MANIFEST["tools"]], TOOL_NAMES)
@@ -136,7 +137,7 @@ class ManifestTests(unittest.TestCase):
         except ImportError:
             self.skipTest("agent_rocko is not importable")
         loaded = load_manifest_file(APP / "rocko-app.json")
-        self.assertEqual(loaded.version, "0.2.4")
+        self.assertEqual(loaded.version, "0.2.5")
 
     def test_license(self):
         text = (APP / "LICENSE").read_text(encoding="utf-8")
@@ -545,9 +546,9 @@ class UiContractTests(unittest.TestCase):
         called = set(re.findall(r"\b(?:invoke|callTool|call)\(\s*['\"]([a-z]+_[a-z_]+)['\"]", _ui_source("*.js")))
         self.assertLessEqual(called, set(TOOL_NAMES))
 
-    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_024(self):
+    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_025(self):
         html = (UI / "index.html").read_text(encoding="utf-8")
-        self.assertIn(">v0.2.4<", html)
+        self.assertIn(">v0.2.5<", html)
         exports_idx = html.index('id="panel-exports"')
         gguf_idx = html.index('id="gguf-safety-title"')
         main_end_idx = html.index("</main>")

@@ -424,6 +424,7 @@ const state = {
   datasets: [],
   selectedDatasetId: null,
   datasetValidation: null,
+  splitAuditResult: null,
   dsRegisterMode: 'path',
   pendingDeleteDatasetId: null,
   recipes: [],
@@ -436,6 +437,8 @@ const state = {
   runs: [],
   runsFilter: 'all',
   selectedRunId: null,
+  compareRunIds: new Set(),
+  runCompareResult: null,
   runLogsText: '',
   runTelemetry: [],
   pendingRunConfirm: null, // { runId, action }
@@ -1748,6 +1751,252 @@ function renderDatasetValidation() {
   setChildren(host, blocks);
 }
 
+function populateSplitAuditSelectors() {
+  const trainSel = $('audit-train-ds');
+  const evalSel = $('audit-eval-ds');
+  if (!trainSel || !evalSel) return;
+  const prevTrain = trainSel.value;
+  const prevEval = evalSel.value;
+
+  const makeOpts = (placeholder) => [
+    el('option', { value: '', text: placeholder }),
+    ...state.datasets.map((ds) => {
+      const id = ds.dataset_id || ds.id;
+      return el('option', {
+        value: id,
+        text: `${ds.name || id} (${ds.format || 'jsonl'}, ${ds.item_count ?? 0} rows)`,
+      });
+    }),
+  ];
+
+  setChildren(trainSel, makeOpts('Select training split…'));
+  setChildren(evalSel, makeOpts('Select val/test split…'));
+
+  if (prevTrain && state.datasets.some((d) => (d.dataset_id || d.id) === prevTrain)) {
+    trainSel.value = prevTrain;
+  } else if (state.datasets.length >= 1) {
+    trainSel.value = state.datasets[0].dataset_id || state.datasets[0].id;
+  }
+
+  if (prevEval && state.datasets.some((d) => (d.dataset_id || d.id) === prevEval)) {
+    evalSel.value = prevEval;
+  } else if (state.datasets.length >= 2) {
+    evalSel.value = state.datasets[1].dataset_id || state.datasets[1].id;
+  }
+}
+
+async function handleRunSplitAudit() {
+  const trainId = $('audit-train-ds')?.value || '';
+  const evalId = $('audit-eval-ds')?.value || '';
+  if (!trainId || !evalId) {
+    showBanner('Select both a Train Split Dataset and a Val/Test Split Dataset first.', 'warning');
+    return;
+  }
+  const paramsB = numOrNull($('audit-model-params')?.value);
+  const effBatch = numOrNull($('audit-target-eff')?.value);
+  const payload = {
+    train_dataset_id: trainId,
+    eval_dataset_id: evalId,
+  };
+  if (paramsB !== null && paramsB >= 0.01) payload.model_params_b = paramsB;
+  if (effBatch !== null && effBatch >= 1) payload.target_effective_batch = Math.trunc(effBatch);
+
+  const btn = $('run-split-audit-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await callTool('dataset_split_audit', payload);
+    state.splitAuditResult = resp;
+    renderSplitAuditResult();
+    const leaked = numOrNull(resp.total_leaked_eval_rows) ?? 0;
+    showBanner(
+      resp.status === 'clean'
+        ? `Split audit clean across ${resp.train_count ?? 0} train & ${resp.eval_count ?? 0} eval rows.`
+        : leaked === 0
+          ? 'No overlap found in usable rows. Review skipped rows before trusting the split.'
+        : `Split audit detected ${leaked} leaked eval row(s) (${(resp.leakage_pct ?? 0).toFixed(1)}%).`,
+      resp.status === 'clean' ? 'success' : 'warning'
+    );
+  } catch (err) {
+    handleToolError(err, 'Split leakage audit');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function applyBatchRecToBuilder(rec, auditRes) {
+  const batchEl = $('cfg-batch-size');
+  const accumEl = $('cfg-grad-accum');
+  const seqEl = $('cfg-max-seq-len');
+  const gcEl = $('cfg-grad-checkpointing');
+  const gpuEl = $('vram-gpu-gb');
+  const paramsEl = $('vram-model-params');
+  if (batchEl) batchEl.value = String(rec.micro_batch_size);
+  if (accumEl) accumEl.value = String(rec.grad_accum);
+  if (seqEl && rec.seq_len) seqEl.value = String(rec.seq_len);
+  if (gcEl) gcEl.checked = Boolean(rec.grad_checkpointing);
+  if (gpuEl) gpuEl.value = String(rec.gpu_vram_gb);
+  if (paramsEl && auditRes?.model_params_b) paramsEl.value = String(auditRes.model_params_b);
+  switchTab('builder');
+  scheduleVramEstimate(40);
+  showBanner(
+    `Applied ${rec.gpu_vram_gb} GB batch preset (micro-batch ${rec.micro_batch_size} × grad_accum ${rec.grad_accum}, seq ${rec.seq_len}).`,
+    'info'
+  );
+}
+
+function renderSplitAuditResult() {
+  const host = $('split-audit-host');
+  const pill = $('split-audit-status-pill');
+  if (!host) return;
+  const r = state.splitAuditResult;
+  if (!r) {
+    if (pill) {
+      pill.textContent = 'Idle';
+      pill.className = 'pill pill-muted';
+    }
+    setChildren(
+      host,
+      el('div', {
+        className: 'empty-state',
+        text: 'Choose train and validation/test splits above, then click "Run Split Leakage Audit" to check exact/normalized overlap, token percentiles, and 12/24/48 GB batch recommendations.',
+      })
+    );
+    return;
+  }
+
+  const st = String(r.status || 'clean');
+  if (pill) {
+    pill.textContent = st === 'clean' ? 'Clean · 0% Leakage' : st === 'warning' ? `Warning · ${Number(r.leakage_pct || 0).toFixed(1)}%` : `Leaked · ${Number(r.leakage_pct || 0).toFixed(1)}%`;
+    pill.className = st === 'clean' ? 'pill pill-emerald tabular' : st === 'warning' ? 'pill pill-amber tabular' : 'pill pill-red tabular';
+  }
+
+  const ts = r.token_stats || {};
+  const blocks = [
+    el(
+      'div',
+      { className: 'kpi-grid' },
+      el(
+        'div',
+        { className: 'kpi-tile' },
+        el('div', { className: 'kpi-label', text: 'Train / Eval Rows' }),
+        el('div', { className: 'kpi-value tabular', text: `${r.train_count ?? 0} / ${r.eval_count ?? 0}` }),
+        el('div', { className: 'kpi-sub tabular', text: `dups: ${r.train_internal_duplicates ?? 0} / ${r.eval_internal_duplicates ?? 0}` })
+      ),
+      el(
+        'div',
+        { className: 'kpi-tile' },
+        el('div', { className: 'kpi-label', text: 'Exact Leaks' }),
+        el('div', { className: 'kpi-value tabular', text: `${r.exact_sample_leaks ?? 0} sample · ${r.exact_prompt_leaks ?? 0} prompt` }),
+        el('div', { className: 'kpi-sub tabular', text: `total leaked rows: ${r.total_leaked_eval_rows ?? 0}` })
+      ),
+      el(
+        'div',
+        { className: 'kpi-tile' },
+        el('div', { className: 'kpi-label', text: 'Normalized Leaks' }),
+        el('div', { className: 'kpi-value tabular', text: `${r.normalized_sample_leaks ?? 0} sample · ${r.normalized_prompt_leaks ?? 0} prompt` }),
+        el('div', { className: 'kpi-sub tabular', text: `leakage rate: ${Number(r.leakage_pct ?? 0).toFixed(2)}%` })
+      ),
+      el(
+        'div',
+        { className: 'kpi-tile' },
+        el('div', { className: 'kpi-label', text: 'Token p50 / p95 / Max' }),
+        el('div', { className: 'kpi-value tabular', text: `${ts.p50 ?? 0} / ${ts.p95 ?? 0} / ${ts.max ?? 0}` }),
+        el('div', { className: 'kpi-sub tabular', text: `rec. max_seq_len: ${ts.recommended_max_seq_len ?? 1024}` })
+      )
+    ),
+  ];
+
+  const gpuRecs = Array.isArray(r.gpu_recommendations) ? r.gpu_recommendations : [];
+  if (gpuRecs.length > 0) {
+    const hdr = el(
+      'tr',
+      {},
+      el('th', { text: 'GPU Tier' }),
+      el('th', { text: 'Fit' }),
+      el('th', { text: 'Micro-Batch' }),
+      el('th', { text: 'Grad Accum' }),
+      el('th', { text: 'Eff. Batch' }),
+      el('th', { text: 'Seq Len' }),
+      el('th', { text: 'Est. VRAM / Headroom' }),
+      el('th', { text: 'Action' })
+    );
+    const body = gpuRecs.map((rec) =>
+      el(
+        'tr',
+        {},
+        el('td', { className: 'tabular mono', text: `${rec.gpu_vram_gb} GB` }),
+        el('td', {}, el('span', { className: statusPillClass(rec.status), text: rec.status })),
+        el('td', { className: 'tabular', text: String(rec.micro_batch_size) }),
+        el('td', { className: 'tabular', text: String(rec.grad_accum) }),
+        el('td', { className: 'tabular', text: String(rec.effective_batch_size) }),
+        el('td', { className: 'tabular', text: String(rec.seq_len) }),
+        el('td', { className: 'tabular', text: `${Number(rec.estimated_vram_gb).toFixed(2)} GB (${Number(rec.headroom_gb) >= 0 ? '+' : ''}${Number(rec.headroom_gb).toFixed(2)} GB)` }),
+        el(
+          'td',
+          {},
+          el('button', {
+            type: 'button',
+            className: 'btn btn-blue btn-xs',
+            text: 'Apply to Builder',
+            disabled: !rec.fits,
+            title: rec.note,
+            onClick: () => applyBatchRecToBuilder(rec, r),
+          })
+        )
+      )
+    );
+    blocks.push(
+      el(
+        'div',
+        { className: 'table-wrap' },
+        el('table', { className: 'data-table' }, el('thead', {}, hdr), el('tbody', {}, body))
+      )
+    );
+  }
+
+  const recs = Array.isArray(r.recommendations) ? r.recommendations : [];
+  if (recs.length > 0) {
+    blocks.push(
+      el(
+        'div',
+        { className: 'recs-list' },
+        recs.map((txt) =>
+          el('div', { className: `rec-item${st === 'clean' ? ' is-good' : ''}`, text: txt })
+        )
+      )
+    );
+  }
+
+  const examples = Array.isArray(r.leak_examples) ? r.leak_examples : [];
+  if (examples.length > 0) {
+    const exHdr = el(
+      'tr',
+      {},
+      el('th', { text: 'Eval Row #' }),
+      el('th', { text: 'Leak Type' }),
+      el('th', { text: 'Prompt Preview' })
+    );
+    const exBody = examples.map((ex) =>
+      el(
+        'tr',
+        {},
+        el('td', { className: 'tabular mono', text: String(ex.eval_index) }),
+        el('td', {}, el('span', { className: 'pill pill-red mono', text: ex.kind })),
+        el('td', { className: 'mono leak-preview-cell', text: ex.preview || '' })
+      )
+    );
+    blocks.push(
+      el(
+        'div',
+        { className: 'table-wrap' },
+        el('table', { className: 'data-table' }, el('thead', {}, exHdr), el('tbody', {}, exBody))
+      )
+    );
+  }
+
+  setChildren(host, blocks);
+}
+
 // ---------------- TAB 3: TRAIN BUILDER & VRAM ----------------
 
 function populateBuilderControls() {
@@ -2467,6 +2716,7 @@ function getSelectedRun() {
 }
 
 function renderRunsTable() {
+  updateCompareControls();
   const host = $('runs-table-host');
   if (!host) return;
   const rows = filteredRuns();
@@ -2487,6 +2737,7 @@ function renderRunsTable() {
   const headerRow = el(
     'tr',
     {},
+    el('th', { className: 'compare-check-cell', text: 'Cmp' }),
     el('th', { text: 'Run ID / Target' }),
     el('th', { text: 'Modality / Method' }),
     el('th', { text: 'Mode' }),
@@ -2500,6 +2751,7 @@ function renderRunsTable() {
   const bodyRows = rows.map((run) => {
     const runId = run.run_id || run.id;
     const isSel = runId === state.selectedRunId;
+    const isCmp = state.compareRunIds.has(runId);
     const pct = Math.max(0, Math.min(100, numOrNull(run.progress_pct) ?? 0));
     const status = String(run.status || 'queued');
     const fillCls =
@@ -2513,12 +2765,33 @@ function renderRunsTable() {
         ? `${run.current_step ?? 0} / ${run.total_steps}`
         : `${run.current_step ?? 0}`;
 
+    const cmpBox = el('input', {
+      type: 'checkbox',
+      checked: isCmp,
+      attrs: { 'aria-label': `Select ${runId} for comparison` },
+      onClick: (ev) => ev.stopPropagation(),
+      onChange: (ev) => {
+        if (ev.target.checked) {
+          if (state.compareRunIds.size >= 6) {
+            ev.target.checked = false;
+            showBanner('Select at most 6 runs for side-by-side comparison.', 'warning');
+            return;
+          }
+          state.compareRunIds.add(runId);
+        } else {
+          state.compareRunIds.delete(runId);
+        }
+        updateCompareControls();
+      },
+    });
+
     return el(
       'tr',
       {
         className: isSel ? 'is-selected' : '',
         onClick: () => selectRun(runId),
       },
+      el('td', { className: 'compare-check-cell' }, cmpBox),
       el('td', { className: 'mono', text: run.output_slug || runId, title: runId }),
       el('td', { text: `${run.modality || '—'} · ${run.method || '—'}` }),
       el('td', {}, el('span', { className: run.mode === 'dry_run' ? 'pill pill-blue' : 'pill pill-violet', text: run.mode || 'live' })),
@@ -2547,6 +2820,180 @@ function renderRunsTable() {
     host,
     el('table', { className: 'data-table' }, el('thead', {}, headerRow), el('tbody', {}, bodyRows))
   );
+}
+
+function updateCompareControls() {
+  const count = state.compareRunIds.size;
+  const pill = $('compare-selected-pill');
+  const btn = $('run-compare-btn');
+  if (pill) {
+    pill.textContent = `${count} selected`;
+    pill.className = count >= 2 ? 'pill pill-blue tabular' : 'pill pill-muted tabular';
+  }
+  if (btn) {
+    btn.disabled = count < 2 || count > 6;
+  }
+}
+
+async function handleRunCompare() {
+  const runIds = Array.from(state.compareRunIds);
+  if (runIds.length < 2 || runIds.length > 6) {
+    showBanner('Check between 2 and 6 runs in the table above to compare.', 'warning');
+    return;
+  }
+  const metric = $('compare-metric-select')?.value || 'auto';
+  const btn = $('run-compare-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await callTool('run_compare', { run_ids: runIds, primary_metric: metric });
+    state.runCompareResult = resp;
+    renderRunCompareResult();
+    showBanner(`Compared ${runIds.length} runs by ${resp.metric_used || metric}.`, 'success');
+  } catch (err) {
+    handleToolError(err, 'Run comparison');
+  } finally {
+    updateCompareControls();
+  }
+}
+
+function renderRunCompareResult() {
+  const host = $('run-compare-host');
+  if (!host) return;
+  const cmp = state.runCompareResult;
+  if (!cmp) {
+    setChildren(
+      host,
+      el('div', {
+        className: 'empty-state',
+        text: 'Select 2–6 runs using the Cmp checkboxes above and click "Compare Runs" to see hyperparameter diffs, best loss deltas, and winner summary.',
+      })
+    );
+    return;
+  }
+
+  const blocks = [];
+  const winner = cmp.winner || {};
+  const deltas = cmp.metric_deltas || {};
+  const hasWinner = Boolean(winner.run_id);
+
+  blocks.push(
+    el(
+      'div',
+      { className: `compare-winner-banner${hasWinner ? '' : ' is-neutral'}` },
+      el('span', { text: winner.summary || 'Comparison complete.' }),
+      deltas.spread !== undefined
+        ? el('span', {
+            className: 'pill pill-emerald tabular mono',
+            text: `spread: ${Number(deltas.spread).toFixed(4)}${deltas.spread_pct !== undefined ? ` (+${Number(deltas.spread_pct).toFixed(1)}%)` : ''}`,
+          })
+        : null
+    )
+  );
+
+  const cmpRuns = Array.isArray(cmp.runs) ? cmp.runs : [];
+  if (cmpRuns.length > 0) {
+    const mHdr = el(
+      'tr',
+      {},
+      el('th', { text: 'Run' }),
+      el('th', { text: 'Status' }),
+      el('th', { text: 'Best Eval Loss' }),
+      el('th', { text: 'Best Train Loss' }),
+      el('th', { text: 'Final Train Loss' }),
+      el('th', { text: 'Delta vs Best' }),
+      el('th', { text: 'Steps' }),
+      el('th', { text: 'Peak VRAM' })
+    );
+    const mBody = cmpRuns.map((r) => {
+      const deltaText =
+        r.delta_vs_best === undefined
+          ? '—'
+          : r.delta_vs_best === 0
+            ? (r.is_winner ? 'Winner (0.0000)' : 'Tied (0.0000)')
+            : `+${Number(r.delta_vs_best).toFixed(4)}${r.delta_vs_best_pct !== undefined ? ` (+${Number(r.delta_vs_best_pct).toFixed(1)}%)` : ''}`;
+      return el(
+        'tr',
+        { className: r.is_winner ? 'compare-winner-row' : '' },
+        el(
+          'td',
+          {},
+          el('div', { className: 'item-title', text: r.name || r.run_id }),
+          el('div', { className: 'field-hint mono', text: r.run_id })
+        ),
+        el(
+          'td',
+          {},
+          el('span', { className: statusPillClass(r.status), text: r.status }),
+          r.is_winner ? el('span', { className: 'pill pill-emerald', text: 'Winner' }) : null
+        ),
+        el('td', { className: 'tabular mono', text: fmtLoss(r.best_eval_loss) }),
+        el('td', { className: 'tabular mono', text: fmtLoss(r.best_train_loss) }),
+        el('td', { className: 'tabular mono', text: fmtLoss(r.final_train_loss) }),
+        el('td', { className: 'tabular mono', text: deltaText }),
+        el('td', { className: 'tabular', text: `${r.current_step ?? 0}/${r.total_steps ?? 0}` }),
+        el('td', { className: 'tabular', text: fmtGb(r.peak_vram_gb) })
+      );
+    });
+    blocks.push(
+      el(
+        'div',
+        { className: 'table-wrap' },
+        el('table', { className: 'data-table' }, el('thead', {}, mHdr), el('tbody', {}, mBody))
+      )
+    );
+  }
+
+  const diffs = Array.isArray(cmp.hyperparam_diffs) ? cmp.hyperparam_diffs : [];
+  if (diffs.length > 0) {
+    const dHdr = el(
+      'tr',
+      {},
+      el('th', { text: 'Differing Hyperparameter' }),
+      ...cmpRuns.map((r) => el('th', { className: 'mono', text: r.name || r.run_id }))
+    );
+    const dBody = diffs.map((d) =>
+      el(
+        'tr',
+        {},
+        el('td', { className: 'mono', text: d.param }),
+        ...(d.values || []).map((v) => el('td', { className: 'compare-diff-val tabular', text: v }))
+      )
+    );
+    blocks.push(
+      el(
+        'div',
+        { className: 'stack-col' },
+        el('div', { className: 'kpi-label', text: `Hyperparameter Diffs (${diffs.length})` }),
+        el(
+          'div',
+          { className: 'table-wrap' },
+          el('table', { className: 'data-table' }, el('thead', {}, dHdr), el('tbody', {}, dBody))
+        )
+      )
+    );
+  } else {
+    blocks.push(
+      el('div', { className: 'rec-item is-good', text: 'All tracked recipe hyperparameters are identical across the compared runs.' })
+    );
+  }
+
+  const shared = Array.isArray(cmp.shared_hyperparams) ? cmp.shared_hyperparams : [];
+  if (shared.length > 0) {
+    blocks.push(
+      el(
+        'div',
+        { className: 'stack-col' },
+        el('div', { className: 'kpi-label', text: 'Shared Settings' }),
+        el(
+          'div',
+          { className: 'chip-wrap' },
+          shared.map((s) => el('span', { className: 'chip tabular', text: `${s.param}=${s.value}` }))
+        )
+      )
+    );
+  }
+
+  setChildren(host, blocks);
 }
 
 async function selectRun(runId) {
@@ -3348,6 +3795,7 @@ async function loadDatasets({ silent = false } = {}) {
     const resp = await callTool('dataset_list', {});
     state.datasets = Array.isArray(resp.datasets) ? resp.datasets : [];
     renderDatasetsList();
+    populateSplitAuditSelectors();
     populateBuilderDatasetDropdown();
     updateHeaderPills();
   } catch (err) {
@@ -3375,6 +3823,10 @@ async function loadRuns({ silent = false } = {}) {
   try {
     const resp = await callTool('run_list', {});
     state.runs = Array.isArray(resp.runs) ? resp.runs : [];
+    const liveIds = new Set(state.runs.map((r) => r.run_id || r.id));
+    for (const cid of Array.from(state.compareRunIds)) {
+      if (!liveIds.has(cid)) state.compareRunIds.delete(cid);
+    }
     if (!state.selectedRunId && state.runs.length > 0) {
       state.selectedRunId = state.runs[0].run_id || state.runs[0].id;
     } else if (
@@ -3466,6 +3918,7 @@ function wireEvents() {
   $('ds-fill-example-btn')?.addEventListener('click', fillInlineDatasetExample);
   $('dataset-register-form')?.addEventListener('submit', handleDatasetRegisterSubmit);
   $('refresh-datasets-btn')?.addEventListener('click', () => loadDatasets());
+  $('run-split-audit-btn')?.addEventListener('click', handleRunSplitAudit);
 
   // Tab 3: Builder & VRAM
   $('recipe-select')?.addEventListener('change', (ev) => {
@@ -3556,6 +4009,13 @@ function wireEvents() {
     await loadRuns();
     if (state.selectedRunId) await fetchRunLogs(state.selectedRunId, { silent: true });
   });
+  $('run-compare-btn')?.addEventListener('click', handleRunCompare);
+  $('clear-compare-btn')?.addEventListener('click', () => {
+    state.compareRunIds.clear();
+    state.runCompareResult = null;
+    renderRunsTable();
+    renderRunCompareResult();
+  });
   $('runs-autopoll')?.addEventListener('change', ensureRunPolling);
   $('read-logs-btn')?.addEventListener('click', () => {
     if (state.selectedRunId) {
@@ -3589,11 +4049,14 @@ function initUi() {
   renderPresetsGrid();
   populateDatasetModalityControls();
   renderDatasetsList();
+  populateSplitAuditSelectors();
   renderDatasetValidation();
+  renderSplitAuditResult();
   populateBuilderControls();
   applyRecipeToForm(state.catalog[0].default_preset, state.catalog[0].default_preset.model_params_b);
   renderRunsFilterBar();
   renderRunsTable();
+  renderRunCompareResult();
   renderRunDetail();
   renderArtifactsList();
   renderExportReceipt();

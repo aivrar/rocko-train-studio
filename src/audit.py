@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import unicodedata
@@ -16,7 +17,7 @@ MAX_LEAK_EXAMPLES = 12
 GPU_TIERS_GB = (12, 24, 48)
 SEQ_LEN_BUCKETS = (256, 512, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 16384)
 
-_NORM_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_NORM_PUNCT_RE = re.compile(r"[.,;:!?\"'`…]+(?=\s|$)")
 _NORM_WS_RE = re.compile(r"\s+")
 _TOKEN_RE = re.compile(r"[A-Za-z]+|\d+|[^\sA-Za-z0-9]")
 
@@ -90,7 +91,71 @@ def _bucket_seq_len(p95_tokens: int, fallback: int = 1024) -> int:
     return SEQ_LEN_BUCKETS[-1]
 
 
-def _extract_row_texts(fmt: str, row: dict) -> tuple[str, str] | None:
+def _normalize_image_ref(ref: str) -> str:
+    cleaned = ref.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return re.sub(r"/+", "/", cleaned)
+
+
+def _normalized_rel_image_path(ref: str, base_dir: Path | None) -> str:
+    norm_ref = _normalize_image_ref(ref)
+    if base_dir is None or ".." in norm_ref.split("/"):
+        return norm_ref
+    is_abs = norm_ref.startswith("/") or (len(norm_ref) >= 2 and norm_ref[1] == ":")
+    candidate = Path(os.path.normpath(norm_ref if is_abs else str(base_dir / norm_ref)))
+    try:
+        return candidate.relative_to(paths.root()).as_posix()
+    except ValueError:
+        return candidate.as_posix() if is_abs else norm_ref
+
+
+def _hash_file_sha256(file_path: Path) -> str | None:
+    h = hashlib.sha256()
+    try:
+        with file_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _image_identity(ref: str, base_dir: Path | None, hash_cache: dict[str, str] | None = None) -> str:
+    """Key a VLM image by SHA-256 content hash when safely readable, falling back to normalized relative path."""
+    if base_dir is not None:
+        try:
+            cleaned = paths.check_text(ref)
+            slash = cleaned.replace("\\", "/")
+            if ".." not in slash.split("/"):
+                is_abs = slash.startswith("/") or (len(slash) >= 2 and slash[1] == ":")
+                raw_candidate = Path(slash) if is_abs else (base_dir / slash)
+                if not datasets._has_symlink(raw_candidate, None if is_abs else base_dir):
+                    resolved = paths.safe_path(slash if is_abs else str(base_dir / slash), must_exist=True)
+                    if resolved.is_file() and not resolved.is_symlink():
+                        cache_key = str(resolved)
+                        digest = hash_cache.get(cache_key) if hash_cache is not None else None
+                        if digest is None:
+                            digest = _hash_file_sha256(resolved)
+                            if digest is not None and hash_cache is not None:
+                                hash_cache[cache_key] = digest
+                        if digest is not None:
+                            return f"sha256:{digest}"
+        except (ToolError, OSError):
+            pass
+    return f"path:{_normalized_rel_image_path(ref, base_dir)}"
+
+
+def _extract_row_texts(
+    fmt: str,
+    row: dict,
+    *,
+    base_dir: Path | None = None,
+    image_hash_cache: dict[str, str] | None = None,
+) -> tuple[str, str] | None:
     if fmt == "chatml_jsonl":
         msgs = row.get("messages")
         if not isinstance(msgs, list) or not msgs:
@@ -160,7 +225,7 @@ def _extract_row_texts(fmt: str, row: dict) -> tuple[str, str] | None:
         images = row.get("images")
         if not isinstance(images, list) or not images or not all(isinstance(x, str) and x.strip() for x in images):
             return None
-        imgs = [Path(x).name for x in images]
+        imgs = [_image_identity(x, base_dir, image_hash_cache) for x in images]
         base = _extract_row_texts("chatml_jsonl", row)
         if base is None:
             return None
@@ -291,6 +356,7 @@ def _load_split_samples(path_value: str, fmt: str) -> tuple[list[tuple[str, str]
     if path.is_file() and path.suffix.lower() != ".jsonl":
         raise ToolError("dataset.bad_format", "JSONL datasets require a .jsonl file.")
     data_file = datasets._find_file(path, "*.jsonl")
+    image_hash_cache: dict[str, str] = {}
     with data_file.open("r", encoding="utf-8", errors="replace") as fh:
         for raw in fh:
             line = raw.strip()
@@ -304,7 +370,9 @@ def _load_split_samples(path_value: str, fmt: str) -> tuple[list[tuple[str, str]
             if not isinstance(row, dict):
                 skipped += 1
                 continue
-            extracted = _extract_row_texts(fmt, row)
+            extracted = _extract_row_texts(
+                fmt, row, base_dir=data_file.parent, image_hash_cache=image_hash_cache
+            )
             if extracted is None:
                 skipped += 1
                 continue

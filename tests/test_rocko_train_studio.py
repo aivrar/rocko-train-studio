@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_fixed_fields(self):
         expected = {
-            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.5", "tier": 2,
+            "schema_version": 1, "app_id": "rocko-train-studio", "version": "0.2.6", "tier": 2,
             "isolate_from_shared": False, "uses_rocko_components": [], "source": {"kind": "local"},
             "python": {"version": "3.14.7", "entrypoint": "src/main.py", "requirements": ["PyYAML==6.0.3"],
                        "allow_source_builds": False},
@@ -137,7 +137,7 @@ class ManifestTests(unittest.TestCase):
         except ImportError:
             self.skipTest("agent_rocko is not importable")
         loaded = load_manifest_file(APP / "rocko-app.json")
-        self.assertEqual(loaded.version, "0.2.5")
+        self.assertEqual(loaded.version, "0.2.6")
 
     def test_license(self):
         text = (APP / "LICENSE").read_text(encoding="utf-8")
@@ -546,9 +546,9 @@ class UiContractTests(unittest.TestCase):
         called = set(re.findall(r"\b(?:invoke|callTool|call)\(\s*['\"]([a-z]+_[a-z_]+)['\"]", _ui_source("*.js")))
         self.assertLessEqual(called, set(TOOL_NAMES))
 
-    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_025(self):
+    def test_gguf_safety_card_is_inside_exports_tab_and_version_is_026(self):
         html = (UI / "index.html").read_text(encoding="utf-8")
-        self.assertIn(">v0.2.5<", html)
+        self.assertIn(">v0.2.6<", html)
         exports_idx = html.index('id="panel-exports"')
         gguf_idx = html.index('id="gguf-safety-title"')
         main_end_idx = html.index("</main>")

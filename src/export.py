@@ -56,6 +56,18 @@ if cfg["modality"] == "embedding_cls":
 model = getattr(tf, cls).from_pretrained(cfg["base_model"], torch_dtype="auto", trust_remote_code=False, **extra)
 merged = PeftModel.from_pretrained(model, cfg["adapter"]).merge_and_unload()
 merged.save_pretrained(cfg["output"], safe_serialization=True)
+import os as _os
+_fadvise = getattr(_os, "posix_fadvise", None)
+_dontneed = getattr(_os, "POSIX_FADV_DONTNEED", None)
+if _fadvise is not None and _dontneed is not None:
+    for _p in Path(cfg["output"]).glob("*"):
+        if _p.is_file() and not _p.is_symlink():
+            try:
+                with _p.open("rb") as _fh:
+                    if _os.fstat(_fh.fileno()).st_size >= (4 << 20):
+                        _fadvise(_fh.fileno(), 0, 0, _dontneed)
+            except (OSError, ValueError):
+                pass
 for loader in ("AutoProcessor", "AutoTokenizer"):
     try:
         getattr(tf, loader).from_pretrained(cfg["base_model"], trust_remote_code=False).save_pretrained(cfg["output"])
@@ -417,7 +429,17 @@ def register_acestep(args: dict) -> dict:
         files = [f for f in folder.iterdir() if f.is_file() and not f.is_symlink()]
         target.mkdir(parents=True)
         for file in files:
-            shutil.copy2(file, target / file.name)
+            dest = target / file.name
+            shutil.copy2(file, dest)
+            fadvise = getattr(os, "posix_fadvise", None)
+            dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+            if fadvise is not None and dontneed is not None:
+                try:
+                    with dest.open("rb") as fh:
+                        if os.fstat(fh.fileno()).st_size >= (4 << 20):
+                            fadvise(fh.fileno(), 0, 0, dontneed)
+                except (OSError, ValueError):
+                    pass
     return {"output_path": str(target), "message": "Registered for ace_step_lora_attach."}
 
 

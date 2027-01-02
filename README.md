@@ -19,27 +19,17 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-train-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.2.5</code>)</strong></a> ·
+    <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-train-studio/releases"><strong>Releases (<code>v0.2.6</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 12 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
 
-## What's New in `v0.2.5` (Split Leakage Audit, Token Percentiles & Multi-Run Comparison)
-
-- **Train / Val Split Leakage Audit (`dataset_split_audit`):** Pure-stdlib exact & normalized prompt/sample leakage detector across all 13 dataset formats, token-length p50/p95/max percentiles, and safe `12GB / 24GB / 48GB` micro-batch & gradient-accumulation recommendations with 1-click Builder apply.
-- **Side-by-Side Run Comparison (`run_compare`):** Compare 2–6 saved training runs in Canvas or chat with hyperparameter diffs, shared settings, best eval/train loss deltas, and winner summary (`17` tools total).
-
-## What's New in `v0.2.3` (Security, Cross-Platform & GGUF Safety Hardening)
-
-- **Hardened Path, Symlink & Remote-Code Guardrails:** Strict `safe_path()` validation across `acestep_checkpoint`, `acestep_project_root`, `ROCKO_LLAMA_CPP_DIR`, full `vlm_jsonl` image lists, generated trainer `resolve()`, and `resume` re-validation; `trust_remote_code=True` disabled by default.
-- **Cross-Platform Host Context & SQLite WAL:** Full Windows + Linux/WSL worker supervision, `ROCKO_APP_DIR`/`AR_STATE_ROOT`/`context` portable root derivation, `gpu.use` gate on `run_control`, cancel-safe checkpoint protection, and SQLite WAL (`busy_timeout=30000`).
-- **Zero-Execution Static GGUF Safety Scanner (`gguf_safety_check`) & AnyFlow 4-Step Distillation:** Bounded GGUF v2/v3 Jinja2 SSTI scanner (`15` tools total) inside the Exports & Deploy panel and AnyFlow 4-step diffusion distillation schedule.
-
 ## What It Does
 
-**Rocko Train Studio** (`v0.2.3`) is a Tier 2 Overlay [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for full-spectrum local model and adapter training. It **reuses Agent Rocko's already-installed shared PyTorch/CUDA stack** with zero duplicate wheel bloat:
+**Rocko Train Studio** (`v0.2.6`) is a Tier 2 Overlay [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for full-spectrum local model and adapter training, split-leakage auditing, side-by-side run comparison, and static GGUF safety checks. It **reuses Agent Rocko's already-installed shared PyTorch/CUDA stack** with zero duplicate wheel bloat:
 
 | Modality | Supported Methods | Dataset Formats |
 | --- | --- | --- |
@@ -93,7 +83,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko Model Arena**](https://github.com/aivrar/rocko-model-arena) | `v0.1.0` | Zero-dependency blind side-by-side AI evaluation lab — shuffled cards, unique-word diff highlights, local Elo leaderboard (base 1500, K=32) & Markdown/JSON scorecards | [Wiki](https://github.com/aivrar/rocko-model-arena/wiki) · [Releases](https://github.com/aivrar/rocko-model-arena/releases) |
 | [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.3.1` | Audio-driven lip-sync & portrait expression studio — 1-click isolated `MuseTalk` & `LivePortrait` runtime installers, TTS integration & VME handoff | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
 | [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.4` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, Internet Archive, Torznab, magnets, optional seeding & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
-| **Rocko Train Studio** *(this app)* | `v0.2.3` | Full-spectrum local model & adapter trainer (LLM QLoRA, VLM, `FLUX.2`, `Wan 2.2`, `LTX-Video`, `Kokoro-82M`, `ACE-Step 1.5`, `Whisper`, embeddings & `AnyFlow`) + static GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
+| **Rocko Train Studio** *(this app)* | `v0.2.6` | Full-spectrum local model & adapter trainer (LLM QLoRA, VLM, `FLUX.2`, `Wan 2.2`, `LTX-Video`, `Kokoro-82M`, `ACE-Step 1.5`, `Whisper`, embeddings & `AnyFlow`) + split leakage audit & static GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
 
 ### Official Curated MIT Skill Packs (6 Packs · `v2.0.0` · `74` Deep Skills, `140` Lessons · [`topic:agent-rocko-skill`](https://github.com/topics/agent-rocko-skill))
 
